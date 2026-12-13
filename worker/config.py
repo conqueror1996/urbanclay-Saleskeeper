@@ -40,19 +40,30 @@ TZ = ZoneInfo(env("TIMEZONE", "Asia/Kolkata"))
 SUPABASE_URL = (env("SUPABASE_URL") or "").rstrip("/")
 SUPABASE_SERVICE_KEY = env("SUPABASE_SECRET_KEY") or env("SUPABASE_SERVICE_KEY") or ""  # sb_secret_... (or legacy service_role)
 
+# One Groq key (console.groq.com) can serve both the AI model and speech-to-text.
+GROQ_API_KEY = env("GROQ_API_KEY", "")
+if GROQ_API_KEY and ("paste" in GROQ_API_KEY or not GROQ_API_KEY.startswith("gsk_")):
+    GROQ_API_KEY = ""
+
 # Speech-to-text: "local" (free, Whisper on this PC) or "openai_compatible" (an online service)
 STT_ENGINE = env("STT_ENGINE", "local")
 WHISPER_MODEL = env("WHISPER_MODEL", "large-v3-turbo")
 WHISPER_DEVICE = env("WHISPER_DEVICE", "auto")          # auto, cpu or cuda
 STT_BASE_URL = env("STT_BASE_URL", "")
-STT_API_KEY = env("STT_API_KEY", "")
+STT_API_KEY = env("STT_API_KEY", "") or GROQ_API_KEY
 STT_MODEL = env("STT_MODEL", "whisper-large-v3")
 
 # AI model: any OpenAI-compatible chat API. Default is Llama running free on this PC through Ollama.
 LLM_BASE_URL = (env("LLM_BASE_URL", "http://localhost:11434/v1") or "").rstrip("/")
-LLM_API_KEY = env("LLM_API_KEY", "ollama")
+LLM_API_KEY = env("LLM_API_KEY", "") or GROQ_API_KEY or "ollama"
 LLM_MODEL = env("LLM_MODEL", "llama3.1:8b")
 LLM_TIMEOUT_SEC = env_int("LLM_TIMEOUT_SEC", 900)
+# If the main model is busy or its free limit is used up: try this model at the same provider,
+# then the model on this PC (Ollama). Suggested WhatsApp replies can use a lighter model.
+LLM_FALLBACK_MODEL = env("LLM_FALLBACK_MODEL", "")
+LLM_REPLY_MODEL = env("LLM_REPLY_MODEL", "")
+LOCAL_FALLBACK_MODEL = env("LOCAL_FALLBACK_MODEL", "")
+LOCAL_BASE_URL = env("LOCAL_BASE_URL", "http://localhost:11434/v1")
 
 # Zoho CRM (optional until the Zoho admin creates the API connection)
 ZOHO_ENABLED = env("ZOHO_ENABLED", "false").lower() == "true"

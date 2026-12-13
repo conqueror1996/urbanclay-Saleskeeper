@@ -147,8 +147,9 @@ class FakeLLM:
     def __init__(self):
         self.calls = []
 
-    def chat_json(self, system, user):
+    def chat_json(self, system, user, model=None):
         self.calls.append(user)
+        self.models = getattr(self, "models", []) + [model]
         if "Unanswered messages" in user:
             return {"question_summary": "Asked about installation", "reply": "Ji ma'am, kal 11 baje call karta hoon."}
         return json.loads(json.dumps(CARD_REPLY))
@@ -352,3 +353,65 @@ def test_zoho_note_and_backup():
     db = setup_db()
     folder = Path(run_backup(db))
     assert (folder / "team.json").exists()
+
+
+# ---------------- Groq fallback ----------------
+class _Resp:
+    def __init__(self, code, body, headers=None):
+        self.status_code, self._body, self.headers = code, body, headers or {}
+        self.text = json.dumps(body)
+
+    def json(self):
+        return self._body
+
+
+class _Session:
+    """Pretends to be Groq: the 70B model has used its free daily limit; the 8B model works."""
+    def __init__(self):
+        self.models = []
+
+    def post(self, url, json=None, headers=None, timeout=None):
+        self.models.append((url, json["model"]))
+        if json["model"] == "llama-3.3-70b-versatile":
+            return _Resp(429, {"error": {"message": "Rate limit reached on tokens per day (TPD)"}})
+        return _Resp(200, {"choices": [{"message": {"content": '{"ok": true}'}}]})
+
+
+def test_free_limit_falls_back_to_next_model(monkeypatch):
+    import llm as llm_mod
+    monkeypatch.setattr(config, "LLM_FALLBACK_MODEL", "llama-3.1-8b-instant")
+    monkeypatch.setattr(config, "LOCAL_FALLBACK_MODEL", "llama3.2:3b")
+    sess = _Session()
+    client = llm_mod.LLM("https://api.groq.com/openai/v1", "gsk_test", "llama-3.3-70b-versatile", session=sess)
+    assert client.chat_json("s", "u") == {"ok": True}
+    assert [m for _, m in sess.models] == ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]  # no waiting on a daily limit
+
+
+def test_all_models_down_uses_local_then_errors(monkeypatch):
+    import llm as llm_mod
+    import requests
+
+    class Down:
+        def __init__(self): self.calls = []
+        def post(self, url, json=None, headers=None, timeout=None):
+            self.calls.append(url)
+            raise requests.ConnectionError("offline")
+    monkeypatch.setattr(config, "LLM_FALLBACK_MODEL", "llama-3.1-8b-instant")
+    monkeypatch.setattr(config, "LOCAL_FALLBACK_MODEL", "llama3.2:3b")
+    monkeypatch.setattr(config, "LOCAL_BASE_URL", "http://localhost:11434/v1")
+    d = Down()
+    client = llm_mod.LLM("https://api.groq.com/openai/v1", "gsk_test", "llama-3.3-70b-versatile", session=d)
+    try:
+        client.chat_json("s", "u"); assert False
+    except llm_mod.LLMError:
+        pass
+    assert d.calls[-1].startswith("http://localhost:11434")   # tried the Mac's own model last
+
+
+def test_groq_key_placeholder_is_ignored(monkeypatch):
+    import importlib
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_paste-here")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    import config as c
+    importlib.reload(c)
+    assert c.GROQ_API_KEY == ""

@@ -90,7 +90,7 @@ def suggest_reply(db, llm, client_id: str, messages: list[str]) -> dict:
     promises = db.select("promises", {"client_id": f"eq.{client_id}", "done": "eq.false"})
     system, user = build_reply_prompt(load_catalog(), client, (req[0]["profile"] if req else {}), messages, promises)
     try:
-        out = llm.chat_json(system, user)
+        out = llm.chat_json(system, user, model=config.LLM_REPLY_MODEL or None)
         return {"question": out.get("question_summary") or " / ".join(messages)[:300],
                 "suggested_reply": out.get("reply") or None}
     except Exception as e:  # the alert still matters even if the AI is down

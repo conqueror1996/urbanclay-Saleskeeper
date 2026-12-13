@@ -33,12 +33,16 @@ def _local(path: Path) -> str:
     return "\n".join(lines)
 
 
+HINT = ("UrbanClay call. Hindi aur English mix. Flexible brick tile, wirecut, handmade, jali, "
+        "terracotta panel, facade, sq ft, rate, sample, site visit, quote.")
+
+
 def _online(path: Path) -> str:
     with path.open("rb") as f:
         r = requests.post(
             f"{config.STT_BASE_URL.rstrip('/')}/audio/transcriptions",
             headers={"Authorization": f"Bearer {config.STT_API_KEY}"},
-            data={"model": config.STT_MODEL},
+            data={"model": config.STT_MODEL, "prompt": HINT, "response_format": "json"},
             files={"file": (path.name, f)},
             timeout=600,
         )
@@ -48,5 +52,9 @@ def _online(path: Path) -> str:
 
 def transcribe(path: Path) -> str:
     if config.STT_ENGINE == "openai_compatible":
-        return _online(path)
+        try:
+            return _online(path)
+        except Exception as e:   # online service down or limit reached: use Whisper on this PC
+            import logging
+            logging.getLogger("stt").warning("Online speech-to-text failed (%s); using local Whisper", e)
     return _local(path)
