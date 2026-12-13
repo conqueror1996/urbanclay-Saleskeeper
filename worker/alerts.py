@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta
 
 import config
@@ -9,6 +10,33 @@ from analyze import build_reply_prompt, load_catalog
 
 log = logging.getLogger("alerts")
 OPEN = "in.(open,snoozed)"
+
+# Messages that never need a reply: thanks, OK, emoji. Checked without the AI.
+ACK_WORDS = {
+    "ok", "okay", "okk", "okkk", "k", "kk", "okie", "oki", "thanks", "thank", "you", "thanku", "thankyou", "thx",
+    "ty", "tnx", "welcome", "noted", "done", "sure", "fine", "great", "good", "nice", "cool", "perfect",
+    "received", "got", "it", "yes", "yeah", "yup", "ji", "haan", "han", "ha", "hmm", "hm", "acha", "accha",
+    "achha", "theek", "thik", "hai", "h", "sir", "maam", "madam", "bhai", "dhanyavad", "dhanyawad", "shukriya",
+    "mil", "gaya", "gya", "milgaya", "will", "do", "check", "and", "a", "the", "very", "much", "so", "too",
+    "bye", "gn", "gm", "night", "morning", "regards", "jai", "hind", "ram", "radhe", "namaste", "namaskar",
+}
+
+
+def is_acknowledgement(text: str | None) -> bool:
+    """True for "Ok", "Thanks ji", "👍", "Theek hai sir": nothing to answer."""
+    t = (text or "").strip().lower()
+    if not t:
+        return True
+    if "?" in t:
+        return False
+    words = re.findall(r"[a-z]+|[\u0900-\u097f]+", t)
+    if not words:                      # only emoji / punctuation
+        return True
+    return len(words) <= 6 and all(w in ACK_WORDS for w in words)
+
+
+# Latest message id -> AI said "no reply needed" (avoids asking the AI again every minute)
+_no_reply_needed: dict[str, bool] = {}
 
 
 def ts(value: str) -> datetime:
@@ -51,8 +79,11 @@ def check_reply_alerts(db, llm, now: datetime) -> int:
         existing = db.select("alerts", {"client_id": f"eq.{client_id}", "kind": "in.(waiting_reply,overdue)",
                                         "status": OPEN})
 
+        pending = [m for m in pending if not is_acknowledgement(m.get("body"))]
+        if pending and _no_reply_needed.get(pending[-1]["id"]):
+            pending = []
         if not pending:
-            for a in existing:   # answered: close the alert automatically
+            for a in existing:   # answered (or nothing to answer): close the alert automatically
                 db.update("alerts", {"id": f"eq.{a['id']}"}, {"status": "handled", "updated_at": now.isoformat()})
                 changed += 1
             continue
@@ -70,7 +101,15 @@ def check_reply_alerts(db, llm, now: datetime) -> int:
         needs_reply = alert is None or not alert.get("suggested_reply") or latest > ts(alert["updated_at"])
         values = {"kind": kind, "status": "open", "waiting_since": first.isoformat(), "updated_at": now.isoformat()}
         if needs_reply:
-            values.update(suggest_reply(db, llm, client_id, [m.get("body") or "" for m in pending[-5:]]))
+            suggestion = suggest_reply(db, llm, client_id, [m.get("body") or "" for m in pending[-5:]])
+            asked = any("?" in (m.get("body") or "") for m in pending)
+            if suggestion.pop("needs_reply", True) is False and not asked:
+                _no_reply_needed[pending[-1]["id"]] = True      # e.g. "Theek hai, kal baat karte hain"
+                for a in existing:
+                    db.update("alerts", {"id": f"eq.{a['id']}"}, {"status": "handled", "updated_at": now.isoformat()})
+                    changed += 1
+                continue
+            values.update(suggestion)
         if alert:
             if needs_reply or alert["kind"] != kind or alert["status"] != "open":
                 db.update("alerts", {"id": f"eq.{alert['id']}"}, values)
@@ -92,7 +131,8 @@ def suggest_reply(db, llm, client_id: str, messages: list[str]) -> dict:
     try:
         out = llm.chat_json(system, user, model=config.LLM_REPLY_MODEL or None)
         return {"question": out.get("question_summary") or " / ".join(messages)[:300],
-                "suggested_reply": out.get("reply") or None}
+                "suggested_reply": out.get("reply") or None,
+                "needs_reply": out.get("needs_reply") is not False}
     except Exception as e:  # the alert still matters even if the AI is down
         log.warning("Suggested reply failed for %s: %s", client_id, e)
         return {"question": " / ".join(messages)[:300], "suggested_reply": None}

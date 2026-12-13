@@ -223,24 +223,88 @@ def find_series(cat: dict, category: str | None, series: str | None) -> dict | N
     return best
 
 
-def compute_quote(card: dict, cat: dict) -> dict:
-    """Quote = area x rate. Uses the internal rate card; falls back to the website range, marked indicative."""
+RATES_FILE = config.BASE_DIR / "rates.txt"
+QUOTE_SETTINGS = ("wastage %", "gst %", "transport per sq ft", "installation per sq ft")
+
+
+def _num(text: str) -> float | None:
+    digits = "".join(ch for ch in text if ch.isdigit() or ch == ".")
+    try:
+        return float(digits) if digits else None
+    except ValueError:
+        return None
+
+
+@lru_cache(maxsize=1)
+def _rates_cached(mtime: float) -> dict[str, float]:
+    rates: dict[str, float] = {}
+    for line in RATES_FILE.read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        n = _num(value)
+        if n is not None:
+            rates[name.strip().lower()] = n
+    return rates
+
+
+def load_rates() -> dict[str, float]:
+    """Rates and quote settings typed into rates.txt (re-read whenever the file is saved)."""
+    if not RATES_FILE.exists():
+        return {}
+    return _rates_cached(RATES_FILE.stat().st_mtime)
+
+
+def write_rates_template(cat: dict, path=None) -> None:
+    """Creates rates.txt listing every Clay Series product, for the team to fill in."""
+    path = path or RATES_FILE
+    lines = ["# UrbanClay rate card. Type your selling rate in Rs per sq ft after each = sign.",
+             "# Example:  Flexible Brick Tile = 120",
+             "# Leave a line empty if you don't quote it. Save with Cmd+S; the office AI uses it right away.", ""]
+    for c in cat["categories"]:
+        lines.append(f"# {c['name']}")
+        lines += [f"{s['name']} = " for s in c["series"]]
+        lines.append("")
+    lines += ["# Quote settings (leave empty to skip)",
+              "Wastage % = ", "GST % = ", "Transport per sq ft = ", "Installation per sq ft = ", ""]
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def compute_quote(card: dict, cat: dict, rates: dict[str, float] | None = None) -> dict:
+    """Quote = area (+ wastage) x rate, + transport and installation, + GST.
+    Rates come from rates.txt, then catalog.yaml; without either, the website range is shown as indicative."""
+    rates = load_rates() if rates is None else rates
     area = card["site"].get("area_sqft")
     match = card.get("product_match") or {}
     s = find_series(cat, match.get("category"), match.get("series"))
     if not area or not s:
         return {"area_sqft": area, "series": s["name"] if s else None, "total": None,
                 "note": "Need area and product to quote"}
-    if s.get("rate_per_sqft"):
-        rate = float(s["rate_per_sqft"])
-        return {"area_sqft": area, "series": s["name"], "rate": rate, "total": round(area * rate),
-                "note": "From rate card, material only"}
+    rate = rates.get(s["name"].lower()) or (float(s["rate_per_sqft"]) if s.get("rate_per_sqft") else None)
+    if rate:
+        wastage = rates.get("wastage %", 0.0)
+        transport = rates.get("transport per sq ft", 0.0)
+        install = rates.get("installation per sq ft", 0.0)
+        gst = rates.get("gst %")
+        order_area = area * (1 + wastage / 100)
+        material = order_area * rate
+        subtotal = material + area * transport + area * install
+        total = subtotal * (1 + (gst or 0) / 100)
+        parts = [f"{order_area:.0f} sq ft x Rs {rate:g}" + (f" (incl. {wastage:g}% wastage)" if wastage else "")]
+        if transport:
+            parts.append(f"transport Rs {area * transport:,.0f}")
+        if install:
+            parts.append(f"installation Rs {area * install:,.0f}")
+        parts.append(f"GST {gst:g}%" if gst else "+ GST")
+        return {"area_sqft": area, "order_area_sqft": round(order_area), "series": s["name"], "rate": rate,
+                "material": round(material), "total": round(total), "gst_included": bool(gst),
+                "note": "Rate card: " + ", ".join(parts)}
     if s.get("website_range"):
         lo, hi = s["website_range"]
         return {"area_sqft": area, "series": s["name"], "rate_range": [lo, hi],
                 "total_range": [round(area * lo), round(area * hi)],
-                "note": "Indicative, website range. Add your rate in catalog.yaml"}
-    return {"area_sqft": area, "series": s["name"], "total": None, "note": "Rate pending in catalog.yaml"}
+                "note": "Indicative, website range. Add your rate in rates.txt"}
+    return {"area_sqft": area, "series": s["name"], "total": None, "note": "Rate pending in rates.txt"}
 
 
 def merge_profile(old: dict, card: dict) -> dict:
@@ -265,7 +329,11 @@ def build_reply_prompt(cat: dict, client: dict, profile: dict, messages: list[st
         "(max 3 sentences) in the same language style the client used (Hindi, English or Hinglish in Latin script). "
         "Answer what they asked using only the client file and catalogue. Never invent prices, dates, stock or "
         "services: if you don't know, say you'll confirm and give a time. End with one clear next step.\n"
-        'Reply as JSON: {"question_summary": "what the client asked, in English, one line", "reply": "..."}\n\n'
+        "Decide first whether the messages need an answer at all: needs_reply is false when the client is only "
+        "thanking, acknowledging, confirming, saying goodbye or sending something with nothing asked or pending; "
+        "true when they ask, request, complain, share a requirement, or expect us to act.\n"
+        'Reply as JSON: {"needs_reply": true, "question_summary": "what the client asked, in English, one line", '
+        '"reply": "..."}\n\n'
         + catalog_text(cat) + "\n\n" + playbook_text(cat)
     )
     promises = "\n".join(f"- {p['by_party']}: {p['what']} (due {p.get('due_date')})" for p in open_promises) or "none"

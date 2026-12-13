@@ -14,7 +14,10 @@ fi
 SRC="$DIR"
 DIR="$HOME/UrbanClay-AI"
 mkdir -p "$DIR"
-rsync -a --exclude 'archive/' --exclude 'backups/' --exclude '*.log' "$SRC/" "$DIR/"
+# Never overwrite the live settings or rate card (they hold your keys and prices)
+rsync -a --exclude 'archive/' --exclude 'backups/' --exclude '*.log' --exclude '.env' --exclude 'rates.txt' "$SRC/" "$DIR/"
+[ -f "$DIR/.env" ] || cp "$SRC/.env" "$DIR/.env"
+[ -f "$DIR/rates.txt" ] || cp "$SRC/rates.txt" "$DIR/rates.txt"
 chmod +x "$DIR/start_mac.sh"
 echo "Office AI installed in: $DIR"
 PLIST="$HOME/Library/LaunchAgents/com.urbanclay.worker.plist"

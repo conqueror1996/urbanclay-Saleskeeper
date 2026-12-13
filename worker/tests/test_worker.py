@@ -415,3 +415,65 @@ def test_groq_key_placeholder_is_ignored(monkeypatch):
     import config as c
     importlib.reload(c)
     assert c.GROQ_API_KEY == ""
+
+
+# ---------------- fewer false alerts ----------------
+def test_acknowledgements_need_no_reply():
+    for t in ["Ok", "ok sir", "Thanks!", "Thank you so much", "👍", "🙏🙏", "Theek hai ji", "Mil gaya", "Noted.", ""]:
+        assert alerts.is_acknowledgement(t), t
+    for t in ["Ok, rate kya hai?", "Samples kab aayenge", "Please send the quote", "Installation aap karte ho?",
+              "Thanks, can you also send catalogue"]:
+        assert not alerts.is_acknowledgement(t), t
+
+
+def _client_with_message(db, body, minutes_ago=40, now=None):
+    now = now or datetime(2026, 12, 14, 15, 0, tzinfo=IST)
+    c = db.insert("clients", {"phone": str(uuid.uuid4().int)[:10], "name": "C", "owner_id": "sp1"})[0]
+    db.insert("interactions", {"client_id": c["id"], "salesperson_id": "sp1", "kind": "wa_message",
+                               "direction": "in", "body": body, "status": "done",
+                               "occurred_at": (now - timedelta(minutes=minutes_ago)).isoformat()})
+    return c, now
+
+
+def test_thanks_message_never_alerts_and_skips_ai():
+    db, llm = setup_db(), FakeLLM()
+    _, now = _client_with_message(db, "Thank you sir 🙏")
+    assert alerts.check_reply_alerts(db, llm, now) == 0 and db.t["alerts"] == [] and llm.calls == []
+
+
+class NoReplyLLM(FakeLLM):
+    def chat_json(self, system, user, model=None):
+        self.calls.append(user)
+        return {"needs_reply": False, "question_summary": "Client confirmed", "reply": ""}
+
+
+def test_ai_decides_no_reply_needed_and_is_asked_once():
+    db, llm = setup_db(), NoReplyLLM()
+    _, now = _client_with_message(db, "Theek hai, kal site pe milte hain")
+    alerts.check_reply_alerts(db, llm, now)
+    alerts.check_reply_alerts(db, llm, now + timedelta(minutes=1))
+    assert db.t["alerts"] == [] and len(llm.calls) == 1
+
+
+def test_question_mark_always_alerts_even_if_ai_says_no():
+    db, llm = setup_db(), NoReplyLLM()
+    _, now = _client_with_message(db, "Kal milte hain, aur GST included hai?")
+    assert alerts.check_reply_alerts(db, llm, now) == 1 and db.t["alerts"][0]["status"] == "open"
+
+
+# ---------------- rate card quotes ----------------
+def test_rates_file_quote_with_wastage_transport_gst(tmp_path, monkeypatch):
+    import analyze
+    cat = load_catalog()
+    f = tmp_path / "rates.txt"
+    analyze.write_rates_template(cat, f)
+    text = f.read_text().replace("Flexible Brick Tile = ", "Flexible Brick Tile = 120") \
+        .replace("Wastage % = ", "Wastage % = 10%").replace("GST % = ", "GST % = 18") \
+        .replace("Transport per sq ft = ", "Transport per sq ft = Rs 5")
+    f.write_text(text)
+    monkeypatch.setattr(analyze, "RATES_FILE", f)
+    card = normalize_card(CARD_REPLY, cat)          # 600 sq ft, Flexible Brick Tile
+    q = card["quote"]
+    assert q["rate"] == 120 and q["order_area_sqft"] == 660 and q["material"] == 79200
+    assert q["total"] == round((79200 + 600 * 5) * 1.18) and q["gst_included"]
+    assert "10% wastage" in q["note"] and "GST 18%" in q["note"]
