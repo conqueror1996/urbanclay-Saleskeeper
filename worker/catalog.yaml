@@ -1,0 +1,148 @@
+# UrbanClay Clay Series product sheet.
+# The AI reads this file on every call. Edit it any time; no restart needed.
+#
+# rate_per_sqft: YOUR internal selling rate (Rs per sq ft). Fill these in.
+#   While a rate is empty, quotes show the website range and are marked "indicative".
+# website_range: from claytile.in/products on 13 Dec 2026.
+
+company: UrbanClay (claytile.in)
+
+stages:
+  - Enquiry
+  - Product selection
+  - Rates
+  - Samples
+  - Site visit
+  - Quote
+  - Negotiation
+  - Terms and conditions
+  - Won
+  - Lost
+
+categories:
+  - name: Brick wall tiles
+    use: Interior and exterior wall cladding
+    series:
+      - name: Precision Press Smooth
+        finishes: [Red Slit Smooth, Deep Umber, Deep Red, Brown Clay, Sandstone Taupe]
+        water_absorption: "10-11%"
+        website_range: [110, 130]
+        rate_per_sqft:
+      - name: Precision Press Textured
+        finishes: [Sandblast Face, Sandstone Cream, Textured Sandblast Red, Woodbark, Woodbark Texture Linear]
+        notes: weather-resistant
+        website_range: [140, 160]
+        rate_per_sqft:
+      - name: Handmade Single Tone
+        finishes: [Light Grey, Teracotta Basic Red, Classic Rustic Red, Stock Buff, Orangish Red]
+        water_absorption: "11-12%"
+        website_range: [175, 290]
+        rate_per_sqft:
+      - name: Handmade Wild Colors
+        finishes: [Charcoal Blend, Dark Intense, Smoked Terracotta, Limestone Blend, Artisan Clay,
+                   Weathered Limestone, Burnt Sand Red, Davy Burgundy, OrangeRed, Soho Burnished, KilnShade]
+        water_absorption: "10-12%"
+        website_range: [180, 230]
+        rate_per_sqft:
+      - name: Wirecut KilnEdge
+        finishes: [HeritageRed, SoftTone, Mineral Bloom, Suspicious Red, Brown Drag Face, Golden Yellow,
+                   Smoke Gray, RedCrown, Beige]
+        website_range: [150, 195]
+        rate_per_sqft:
+      - name: Handmade Linear
+        finishes: [Raw Depth Linear, Antique Beige Linear, Naked Burnt Linear, Sun Burnt Linear, Sahara Linear]
+        water_absorption: "11-12%"
+        website_range:
+        rate_per_sqft:
+
+  - name: Flexible brick tiles
+    use: Curved walls, round columns, renovation over existing tile, high-rise (light weight)
+    facts: "3 mm thick, 6-8 kg per m2, bends around columns down to 30 cm radius, fixed with C2TE adhesive"
+    series:
+      - name: Flexible Brick Tile
+        finishes: [MultiYellow, Classic DualTone, Crimson Yellow, Classic MultiTone, GrayStone, DualGray,
+                   ClassicRed, TeracottaRed]
+        website_range: [85, 150]
+        rate_per_sqft:
+
+  - name: Exposed bricks
+    use: Load-bearing and exposed masonry
+    facts: "35-55 kg per m2, kiln-fired, at least 15 MPa"
+    series:
+      - name: Elevation Bricks
+        finishes: [HP-10 Structural, AirBrick II Ventilated, AirBrick Ventilated, Signature Extruded Classic]
+        water_absorption: "10-12%"
+        website_range: [22, 29]
+        rate_per_sqft:
+
+  - name: Custom collection
+    use: Feature walls and special shapes
+    series:
+      - name: Capsule Brick
+        finishes: [Capsule Brick, Arc Brick]
+        water_absorption: "8-10%"
+        website_range: [28, 35]
+        rate_per_sqft:
+
+  - name: Terracotta jali
+    use: Ventilation screens, privacy, boundary walls, courtyards, staircases, parking
+    facts: "Website claims 4-7 C cooling"
+    series:
+      - name: Clay Breeze Blocks
+        finishes: [Clay Amber, Clay Edan, Clay Star, Orco Clay, Clay Sapphire, Axis Grid, Floral]
+        water_absorption: "14-15%"
+        website_range: [40, 90]
+        rate_per_sqft:
+
+  - name: Terracotta facade panels
+    use: High-rise and commercial ventilated rainscreen facades, LEED and IGBC projects
+    series:
+      - name: Facade Panel
+        finishes: [Brown, Light Red, Dark Red]
+        water_absorption: "4-5%"
+        website_range: [350, 800]
+        rate_per_sqft:
+
+  - name: Ceiling tiles
+    use: Ceilings and decorative cladding
+    series:
+      - name: Designer Clay Ceiling
+        finishes: [Rope, HoneyComb, Diamond, Woven, Ornate, Floral, Flower, Intricate, Plain, KalpVriksh]
+        water_absorption: "13-14%"
+        website_range: [28, 35]
+        rate_per_sqft:
+
+  - name: Roof tiles
+    use: Roofing and exterior cladding
+    series:
+      - name: Mangalore Pressed
+        finishes: [Mangalore Roof Tile, Mangalore Roof Tile (Penta), Clay Roofing Tile]
+        water_absorption: "13-14%"
+        website_range: [45, 50]
+        rate_per_sqft:
+
+  - name: Floor tiles
+    use: Indoor and outdoor floors
+    series:
+      - name: Pressed Floor Tile
+        finishes: [Teracotta, Yellow Clay, Beige Clay, Brown Clay]
+        water_absorption: "12-13%"
+        website_range: [70, 80]
+        rate_per_sqft:
+      - name: Hexagonal Clay Floor Tile
+        finishes: [Yellow Clay Hexagon, Clay Hexagonal Red, Brown Clay Hexagonal]
+        website_range: [50, 70]
+        rate_per_sqft:
+
+# How an UrbanClay expert picks a product. Add your own rules here.
+selection_rules:
+  - Curved walls or round columns -> Flexible brick tiles.
+  - Weight matters (high-rise, old building, over existing tiles) -> Flexible brick tiles, not wirecut.
+  - Load-bearing wall -> Exposed bricks (Elevation Bricks).
+  - Modern, industrial, sharp-edged look or tight budget -> Wirecut KilnEdge or Precision Press.
+  - Rustic, luxury villa, resort, heritage, cafe feel -> Handmade series (natural variation).
+  - Tall commercial facade, LEED or IGBC project -> Terracotta facade panels.
+  - Privacy plus airflow, boundary wall, staircase, parking -> Terracotta jali.
+  - Wet areas and heavy rain exposure -> lower water absorption first.
+  - All systems are A1 fire rated.
+  - With architects talk absorption, dead load, fire rating, detailing; with homeowners talk look, cost and upkeep.

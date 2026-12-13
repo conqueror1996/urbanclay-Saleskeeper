@@ -1,0 +1,328 @@
+"""End-to-end tests with an in-memory database and a fake AI. Run: python -m pytest -q  (from worker/)"""
+import json
+import sys
+import tempfile
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import config  # noqa: E402
+
+config.ARCHIVE_DIR = Path(tempfile.mkdtemp()) / "archive"
+config.BACKUP_DIR = Path(tempfile.mkdtemp()) / "backups"
+
+import alerts  # noqa: E402
+import pipeline  # noqa: E402
+from analyze import compute_quote, load_catalog, normalize_card  # noqa: E402
+from backup import run_backup  # noqa: E402
+from llm import parse_json  # noqa: E402
+from phone import normalize  # noqa: E402
+from zoho import note_text  # noqa: E402
+
+IST = config.TZ
+
+
+# ---------------- fakes ----------------
+class FakeDB:
+    def __init__(self):
+        self.t = {k: [] for k in ["team", "clients", "interactions", "call_cards", "requirements", "promises", "alerts"]}
+        self.files = {}
+
+    @staticmethod
+    def _cmp(v, op, arg):
+        if op == "eq":
+            return str(v).lower() == arg.lower() if isinstance(v, bool) else str(v) == arg
+        if op == "neq":
+            return str(v) != arg
+        if op == "is":
+            return v is None if arg == "null" else False
+        if op == "in":
+            return str(v) in arg.strip("()").split(",")
+        if op in ("gte", "lte"):
+            if v is None:
+                return False
+            a, b = str(v), arg
+            return a >= b if op == "gte" else a[:len(b)] <= b
+        raise ValueError(op)
+
+    def _match(self, row, params):
+        for k, cond in (params or {}).items():
+            if k in ("select", "order", "on_conflict"):
+                continue
+            neg = cond.startswith("not.")
+            if neg:
+                cond = cond[4:]
+            op, arg = cond.split(".", 1)
+            ok = self._cmp(row.get(k), op, arg)
+            if ok == neg:
+                return False
+        return True
+
+    def select(self, table, params=None, limit=None, offset=None):
+        rows = [r for r in self.t[table] if self._match(r, params)]
+        order = (params or {}).get("order")
+        if order:
+            col, direction = order.split(".")
+            rows.sort(key=lambda r: str(r.get(col) or ""), reverse=direction == "desc")
+        rows = rows[offset or 0:]
+        return [dict(r) for r in (rows[:limit] if limit else rows)]
+
+    def select_all(self, table, params=None, page=1000):
+        return self.select(table, params)
+
+    def insert(self, table, rows, upsert_on=None):
+        out = []
+        for row in rows if isinstance(rows, list) else [rows]:
+            row = json.loads(json.dumps(row, default=str))
+            if upsert_on:
+                existing = [r for r in self.t[table] if r.get(upsert_on) == row.get(upsert_on)]
+                if existing:
+                    existing[0].update(row)
+                    out.append(dict(existing[0]))
+                    continue
+            row.setdefault("id", str(uuid.uuid4()))
+            now = datetime.now(IST).isoformat()
+            row.setdefault("created_at", now)
+            row.setdefault("updated_at", now)
+            if table == "clients":
+                row.setdefault("stage", "Enquiry")
+            if table == "call_cards":
+                row.setdefault("confirmed", False)
+                row.setdefault("zoho_synced_at", None)
+            if table == "promises":
+                row.setdefault("done", False)
+            self.t[table].append(row)
+            out.append(dict(row))
+        return out
+
+    def update(self, table, filters, values):
+        values = json.loads(json.dumps(values, default=str))
+        hit = [r for r in self.t[table] if self._match(r, filters)]
+        for r in hit:
+            r.update(values)
+        return hit
+
+    def delete(self, table, filters):
+        self.t[table] = [r for r in self.t[table] if not self._match(r, filters)]
+
+    def download(self, bucket, path):
+        return self.files[(bucket, path)]
+
+    def delete_object(self, bucket, path):
+        self.files.pop((bucket, path), None)
+
+
+TODAY = datetime.now(IST).date()
+
+CARD_REPLY = {
+    "client": {"name": "Meera Joshi", "role": "architect", "city": "Pune"},
+    "project": {"building_type": "villa", "surfaces": ["facade", "columns"]},
+    "site": {"area_sqft": "600 sq ft", "curves": "2 round columns"},
+    "design_intent": {"look": "warm red-yellow exposed brick"},
+    "commercial": {"budget": "4-5 lakh", "timeline": "before March", "decision_maker": "true"},
+    "questions": [{"q": "Do you install?", "answered": False}],
+    "objections": [],
+    "promises": [{"by": "us", "what": "Courier 2 samples", "due": TODAY.isoformat()},
+                 {"by": "client", "what": "Send elevation drawing", "due": None}],
+    "product_match": {"category": "Flexible brick tiles", "series": "Flexible Brick Tile",
+                      "finish": "Crimson Yellow", "reason": "Bends around the round columns"},
+    "next_step": {"action": "Courier samples", "owner": "us", "due": "kal"},
+    "next_decision": {"what": "Pick finish after samples", "by_when": "2026-12-18"},
+    "seriousness": {"heat": "HOT", "score": "82", "reasons": ["budget known", "decision-maker"]},
+    "suggested_stage": "Samples",
+    "summary": "Villa facade in Pune with round columns; wants warm brick look before March.",
+    "ask_next_call": ["Installer: own or ours?", "Column diameter"],
+}
+
+
+class FakeLLM:
+    def __init__(self):
+        self.calls = []
+
+    def chat_json(self, system, user):
+        self.calls.append(user)
+        if "Unanswered messages" in user:
+            return {"question_summary": "Asked about installation", "reply": "Ji ma'am, kal 11 baje call karta hoon."}
+        return json.loads(json.dumps(CARD_REPLY))
+
+
+def setup_db():
+    db = FakeDB()
+    db.insert("team", {"id": "sp1", "name": "Rahul", "role": "sales"})
+    return db
+
+
+# ---------------- tests ----------------
+def test_phone_normalize():
+    assert normalize("+91 98200 12345") == "9820012345"
+    assert normalize("098200-12345") == "9820012345"
+    assert normalize(None) is None
+
+
+def test_parse_json_with_fences():
+    assert parse_json('Sure!\n```json\n{"a": 1}\n```') == {"a": 1}
+    assert parse_json('Here: {"b": 2} done') == {"b": 2}
+
+
+def test_normalize_card_fixes_types_and_dates():
+    card = normalize_card(CARD_REPLY, load_catalog(), "Rates")
+    assert card["site"]["area_sqft"] == 600.0
+    assert card["commercial"]["decision_maker"] is True
+    assert card["seriousness"] == {"heat": "hot", "score": 82, "reasons": ["budget known", "decision-maker"],
+                                   "changes_since_last": None}
+    assert card["next_step"]["due"] is None            # "kal" is not a date: left empty, never guessed
+    assert card["next_decision"]["by_when"] == "2026-12-18"
+    assert card["suggested_stage"] == "Samples"
+    bad = normalize_card({"suggested_stage": "Party", "seriousness": {"score": "abc"}}, load_catalog(), "Rates")
+    assert bad["suggested_stage"] == "Rates" and bad["seriousness"]["heat"] == "cold"
+
+
+def test_quote_uses_rate_card_then_website_range():
+    cat = load_catalog()
+    card = normalize_card(CARD_REPLY, cat)
+    assert card["quote"]["total_range"] == [600 * 85, 600 * 150]
+    assert "Indicative" in card["quote"]["note"]
+    cat2 = json.loads(json.dumps(cat))
+    cat2["categories"][1]["series"][0]["rate_per_sqft"] = 120
+    q = compute_quote(card, cat2)
+    assert q["total"] == 72000 and q["rate"] == 120
+
+
+def test_call_end_to_end():
+    db, llm = setup_db(), FakeLLM()
+    db.files[("inbox", "sp1/abc.m4a")] = b"fake-audio"
+    it = db.insert("interactions", {"salesperson_id": "sp1", "kind": "call", "direction": "in",
+                                    "phone": "+91 98200 12345", "contact_name": "Meera",
+                                    "audio_path": "sp1/abc.m4a", "status": "uploaded",
+                                    "occurred_at": datetime.now(IST).isoformat()})[0]
+    pipeline.process_interaction(db, llm, lambda p: "[00:01] Namaste, facade ke liye flexible tile chahiye", it)
+
+    i = db.t["interactions"][0]
+    assert i["status"] == "ready" and i["audio_path"] is None and "flexible" in i["transcript"]
+    assert ("inbox", "sp1/abc.m4a") not in db.files                      # removed from cloud
+    assert any(config.ARCHIVE_DIR.rglob("*9820012345*"))               # archived on the PC
+    client = db.t["clients"][0]
+    assert client["phone"] == "9820012345" and client["owner_id"] == "sp1"
+    assert client["heat"] == "hot" and client["lead_score"] == 82 and client["city"] == "Pune"
+    card = db.t["call_cards"][0]
+    assert card["suggested_stage"] == "Samples" and card["confirmed"] is False
+    assert len(db.t["promises"]) == 2
+    assert db.t["requirements"][0]["ask_next"] == ["Installer: own or ours?", "Column diameter"]
+    assert db.t["requirements"][0]["profile"]["site"]["area_sqft"] == 600.0
+
+    # Stage changes only after the salesperson confirms
+    assert client["stage"] == "Enquiry"
+    db.update("call_cards", {"id": f"eq.{card['id']}"}, {"confirmed": True})
+    assert pipeline.apply_confirmed(db, None) == 1
+    assert db.t["clients"][0]["stage"] == "Samples"
+    assert pipeline.apply_confirmed(db, None) == 0                      # not applied twice
+
+    # Second call for the same number reuses the client and sends the earlier note as history
+    it2 = db.insert("interactions", {"salesperson_id": "sp1", "kind": "voice_note", "phone": "9820012345",
+                                     "audio_path": "sp1/v.m4a", "status": "uploaded",
+                                     "occurred_at": datetime.now(IST).isoformat()})[0]
+    db.files[("inbox", "sp1/v.m4a")] = b"x"
+    pipeline.process_interaction(db, llm, lambda p: "voice note text", it2)
+    assert len(db.t["clients"]) == 1
+    assert "Villa facade in Pune" in llm.calls[-1]
+
+
+def test_whatsapp_message_without_number_matches_by_name():
+    db, llm = setup_db(), FakeLLM()
+    for _ in range(2):
+        it = db.insert("interactions", {"salesperson_id": "sp1", "kind": "wa_message", "direction": "in",
+                                        "contact_name": "Vikram Shah", "body": "Rate card bhej do",
+                                        "status": "new", "occurred_at": datetime.now(IST).isoformat()})[0]
+        pipeline.process_interaction(db, llm, None, it)
+    assert len(db.t["clients"]) == 1
+    assert all(i["status"] == "done" and i["client_id"] for i in db.t["interactions"])
+
+
+def test_not_a_client_keeps_nothing_and_purges_history():
+    db, llm = setup_db(), FakeLLM()
+    friend = db.insert("clients", {"phone": "9000000001", "name": "Cousin", "owner_id": "sp1"})[0]
+    old = db.insert("interactions", {"client_id": friend["id"], "salesperson_id": "sp1", "kind": "wa_message",
+                                     "direction": "in", "body": "Dinner tonight?", "status": "done",
+                                     "occurred_at": datetime.now(IST).isoformat()})[0]
+    db.insert("alerts", {"client_id": friend["id"], "salesperson_id": "sp1", "kind": "waiting_reply", "status": "open"})
+
+    db.update("clients", {"id": f"eq.{friend['id']}"}, {"blocked": True})   # salesperson taps "Not a client"
+    assert pipeline.purge_blocked(db) == 1
+    assert not [i for i in db.t["interactions"] if i["id"] == old["id"]]
+    assert db.t["alerts"][0]["status"] == "handled"
+
+    # New message and a call from the same person: nothing kept, audio removed from the cloud
+    db.files[("inbox", "sp1/c.m4a")] = b"x"
+    for row in ({"kind": "wa_message", "body": "Call me", "status": "new"},
+                {"kind": "call", "audio_path": "sp1/c.m4a", "status": "uploaded"}):
+        it = db.insert("interactions", {"salesperson_id": "sp1", "direction": "in", "phone": "9000000001",
+                                        "occurred_at": datetime.now(IST).isoformat(), **row})[0]
+        pipeline.process_interaction(db, llm, lambda p: "should not run", it)
+    assert db.t["interactions"] == [] and db.files == {} and db.t["call_cards"] == []
+
+
+def test_blocked_client_never_alerts():
+    db, llm = setup_db(), FakeLLM()
+    c = db.insert("clients", {"phone": "9000000002", "owner_id": "sp1", "blocked": True})[0]
+    now = datetime(2026, 12, 14, 15, 0, tzinfo=IST)
+    db.insert("interactions", {"client_id": c["id"], "salesperson_id": "sp1", "kind": "wa_message", "direction": "in",
+                               "body": "hi", "status": "done", "occurred_at": (now - timedelta(hours=1)).isoformat()})
+    assert alerts.check_reply_alerts(db, llm, now) == 0 and db.t["alerts"] == []
+
+
+def test_reply_alerts_lifecycle():
+    db, llm = setup_db(), FakeLLM()
+    client = db.insert("clients", {"phone": "9820012345", "name": "Meera", "owner_id": "sp1"})[0]
+    work_now = datetime(2026, 12, 14, 15, 0, tzinfo=IST)          # Monday 3 pm
+    msg_time = work_now - timedelta(minutes=40)
+    db.insert("interactions", {"client_id": client["id"], "salesperson_id": "sp1", "kind": "wa_message",
+                               "direction": "in", "body": "Installation aap log karte ho?",
+                               "occurred_at": msg_time.isoformat(), "status": "done"})
+
+    assert alerts.check_reply_alerts(db, llm, work_now - timedelta(minutes=20)) == 0   # only 20 min: no alert
+    assert alerts.check_reply_alerts(db, llm, work_now) == 1
+    a = db.t["alerts"][0]
+    assert a["kind"] == "waiting_reply" and a["status"] == "open"
+    assert a["suggested_reply"].startswith("Ji ma'am") and a["salesperson_id"] == "sp1"
+
+    later = work_now + timedelta(minutes=90)                          # 130 min waiting -> overdue
+    alerts.check_reply_alerts(db, llm, later)
+    assert len(db.t["alerts"]) == 1 and db.t["alerts"][0]["kind"] == "overdue"
+
+    db.insert("interactions", {"client_id": client["id"], "salesperson_id": "sp1", "kind": "wa_reply",
+                               "direction": "out", "body": "Ji", "status": "done",
+                               "occurred_at": (later + timedelta(minutes=1)).isoformat()})
+    alerts.check_reply_alerts(db, llm, later + timedelta(minutes=2))
+    assert db.t["alerts"][0]["status"] == "handled"                   # closed automatically after reply
+
+
+def test_no_alert_outside_work_hours():
+    db, llm = setup_db(), FakeLLM()
+    client = db.insert("clients", {"phone": "1", "owner_id": "sp1"})[0]
+    night = datetime(2026, 12, 14, 23, 0, tzinfo=IST)
+    db.insert("interactions", {"client_id": client["id"], "salesperson_id": "sp1", "kind": "wa_message",
+                               "direction": "in", "body": "rate?", "status": "done",
+                               "occurred_at": (night - timedelta(hours=1)).isoformat()})
+    assert alerts.check_reply_alerts(db, llm, night) == 0
+
+
+def test_promise_due_alert_once():
+    db = setup_db()
+    client = db.insert("clients", {"phone": "2", "owner_id": "sp1"})[0]
+    db.insert("promises", {"client_id": client["id"], "by_party": "us", "what": "Send rate card",
+                           "due_date": TODAY.isoformat()})
+    now = datetime.now(IST)
+    assert alerts.check_promise_alerts(db, now) == 1
+    assert alerts.check_promise_alerts(db, now) == 0
+    assert db.t["alerts"][0]["question"] == "Send rate card"
+
+
+def test_zoho_note_and_backup():
+    card = normalize_card(CARD_REPLY, load_catalog())
+    text = note_text(card)
+    assert "hot 82" in text and "Flexible Brick Tile" in text and "Indicative" in text
+    db = setup_db()
+    folder = Path(run_backup(db))
+    assert (folder / "team.json").exists()

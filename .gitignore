@@ -1,0 +1,14 @@
+# Secrets and local data: never commit
+.env
+worker/.env
+.venv/
+worker/archive/
+worker/backups/
+*.log
+__pycache__/
+.pytest_cache/
+# Android build output
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
