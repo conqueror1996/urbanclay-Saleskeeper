@@ -34,6 +34,18 @@ def catalog_text(cat: dict) -> str:
     return "\n".join(lines)
 
 
+def playbook_text(cat: dict) -> str:
+    """UrbanClay's way of winning at each stage, plus answers to common objections."""
+    lines = ["UrbanClay sales playbook (how we win at each stage):"]
+    for stage, p in (cat.get("sales_playbook") or {}).items():
+        lines.append(f"- {stage}: goal: {p.get('goal', '')} | winning move: {p.get('win_move', '')} "
+                     f"| follow up: {p.get('follow_up', '')}")
+    if cat.get("objection_answers"):
+        lines.append("Answers to common objections (use only these facts):")
+        lines += [f"- {k}: {v}" for k, v in cat["objection_answers"].items()]
+    return "\n".join(lines)
+
+
 CARD_SCHEMA = {
     "client": {"name": "", "role": "homeowner|architect|builder|contractor|commercial|unknown",
                "company": "", "city": "", "source": ""},
@@ -56,7 +68,16 @@ CARD_SCHEMA = {
     "suggested_stage": "one of the stages",
     "summary": "3-4 short lines in English",
     "ask_next_call": ["facts still missing or questions to ask next time"],
+    "next_best_action": {"action": "the ONE move that gets this deal closest to an order",
+                         "channel": "call|whatsapp|visit|email", "when": "YYYY-MM-DD",
+                         "say_this": "2-3 sentences the salesperson can say or send, in the client's own language style",
+                         "why": "one line: why this move, now"},
+    "close_plan": ["remaining steps to the order, in order, max 5"],
+    "deal_risks": ["what could lose this deal"],
+    "win_probability": "0-100",
 }
+
+CHANNELS = ("call", "whatsapp", "visit", "email")
 
 
 def build_card_prompt(cat: dict, transcript: str, kind: str, client: dict | None, requirement: dict | None,
@@ -75,10 +96,16 @@ def build_card_prompt(cat: dict, transcript: str, kind: str, client: dict | None
         "- Score seriousness 0-100: budget known, timeline under 3 months, decision-maker on call, site ready, "
         "asked for samples or quote all raise it; only asking price, no project details, or going silent lower it.\n"
         "- Compare with the client file and note what changed since last time.\n"
+        "- Then act as the sales head deciding how to WIN this order. Using the playbook and everything the client "
+        "said, choose the single next_best_action that moves this deal closest to an order, with a date, the channel, "
+        "and say_this: words the salesperson can use as-is, in the client's language style (Hinglish if they spoke "
+        "Hinglish), answering their real concern. Never promise discounts, dates or services not in the client file "
+        "or playbook. Lay out close_plan (steps left to the order), deal_risks, and win_probability 0-100.\n"
         f"- suggested_stage must be one of: {', '.join(cat['stages'])}.\n"
         "Reply with ONE JSON object in exactly this shape:\n"
         + json.dumps(CARD_SCHEMA, ensure_ascii=False)
         + "\n\n" + catalog_text(cat)
+        + "\n\n" + playbook_text(cat)
     )
     past = "\n".join(f"- {h.get('created_at', '')[:10]}: {h.get('summary', '')}" for h in history) or "none"
     open_promises = "\n".join(f"- {p['by_party']}: {p['what']} (due {p.get('due_date')})" for p in promises) or "none"
@@ -165,6 +192,20 @@ def normalize_card(raw: dict, cat: dict, current_stage: str = "Enquiry") -> dict
     card["ask_next_call"] = [a for a in card["ask_next_call"] if isinstance(a, str) and a.strip()][:6]
     card["next_step"]["due"] = _date_or_none(card["next_step"].get("due"))
     card["next_decision"]["by_when"] = _date_or_none(card["next_decision"].get("by_when"))
+    nba = card["next_best_action"]
+    nba["channel"] = (nba.get("channel") or "").lower() if (nba.get("channel") or "").lower() in CHANNELS else "call"
+    nba["when"] = _date_or_none(nba.get("when"))
+    for k in ("action", "say_this", "why"):
+        nba[k] = nba.get(k) if isinstance(nba.get(k), str) else ""
+    if not nba["action"]:                       # fall back to the plain next step
+        nba["action"] = card["next_step"].get("action") or ""
+        nba["when"] = nba["when"] or card["next_step"].get("due")
+    card["close_plan"] = [c for c in card["close_plan"] if isinstance(c, str) and c.strip()][:5]
+    card["deal_risks"] = [r for r in card["deal_risks"] if isinstance(r, str) and r.strip()][:4]
+    try:
+        card["win_probability"] = max(0, min(100, int(float(raw.get("win_probability")))))
+    except (TypeError, ValueError):
+        card["win_probability"] = None
     card["quote"] = compute_quote(card, cat)
     return card
 
@@ -225,7 +266,7 @@ def build_reply_prompt(cat: dict, client: dict, profile: dict, messages: list[st
         "Answer what they asked using only the client file and catalogue. Never invent prices, dates, stock or "
         "services: if you don't know, say you'll confirm and give a time. End with one clear next step.\n"
         'Reply as JSON: {"question_summary": "what the client asked, in English, one line", "reply": "..."}\n\n'
-        + catalog_text(cat)
+        + catalog_text(cat) + "\n\n" + playbook_text(cat)
     )
     promises = "\n".join(f"- {p['by_party']}: {p['what']} (due {p.get('due_date')})" for p in open_promises) or "none"
     user = (

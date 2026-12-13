@@ -146,3 +146,46 @@ selection_rules:
   - Wet areas and heavy rain exposure -> lower water absorption first.
   - All systems are A1 fire rated.
   - With architects talk absorption, dead load, fire rating, detailing; with homeowners talk look, cost and upkeep.
+
+# How UrbanClay wins at each stage. The AI uses this to decide the next best action.
+# Edit freely: your best salesperson's habits belong here.
+sales_playbook:
+  Enquiry:
+    goal: Learn the project (surface, area, city, timeline, budget, who decides) in the first call.
+    win_move: Ask for wall photos or the elevation drawing on WhatsApp the same day; offer free samples.
+    follow_up: Same day on WhatsApp, call next day if no reply.
+  Product selection:
+    goal: Narrow to one product and two finishes.
+    win_move: Send 3 project photos of the recommended product in a similar building; offer samples of the two finishes.
+    follow_up: Within 24 hours.
+  Rates:
+    goal: Share the rate with the area so the client sees a real number, not a per-sq-ft price alone.
+    win_move: Give a rough total (area x rate) and compare life cost with paint or stone; push for samples.
+    follow_up: Within 24 hours.
+  Samples:
+    goal: Get samples into the client's hands and a finish chosen.
+    win_move: Free samples arrive in about 48 hours; call 2 days after delivery and ask which finish they liked and when they need it on site.
+    follow_up: 2 days after delivery.
+  Site visit:
+    goal: Confirm area, wall condition and installation needs; meet the decision-maker.
+    win_move: Book a date and time with the decision-maker present; measure and photograph the wall.
+    follow_up: Send the quote within 24 hours of the visit.
+  Quote:
+    goal: Get the quote accepted.
+    win_move: Send the formal quote the same day, walk the client through it on a call, and ask what would stop them from ordering this week.
+    follow_up: Call 24 hours after sending; again at 3 days.
+  Negotiation:
+    goal: Close without giving away margin.
+    win_move: Trade, don't discount - offer a better finish, faster delivery or a site visit instead. Any discount needs manager approval.
+    follow_up: Within 24 hours; escalate to the manager if a discount is asked.
+  Terms and conditions:
+    goal: Get the advance payment and a delivery date.
+    win_move: Send T&C and advance payment details; confirm delivery date and site contact.
+    follow_up: Daily until the advance is received.
+
+objection_answers:
+  price: Compare total life cost, not price per sq ft. Clay lasts 30 to 50+ years with little upkeep, while exterior paint needs repainting every few years.
+  stone: Clay cladding is lighter than natural stone and needs less structural support; flexible tiles weigh only 6-8 kg per m2.
+  durability: Kiln-fired clay is A1 fire rated; wirecut bricks are rated for 50+ years with low maintenance.
+  installation: Flexible tiles fix with standard C2TE tile adhesive over plaster, so any good tile mason can install them.
+  delay: Offer free samples now so the decision is ready when the site is.

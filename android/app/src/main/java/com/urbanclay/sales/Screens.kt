@@ -321,17 +321,41 @@ fun CardScreen(api: Api, id: String, nav: Nav) {
                 if (pm.str("alternative").isNotBlank()) Text("Also consider: ${pm.str("alternative")}", fontSize = 12.sp, color = Quiet)
             }
             Section("Quote suggestion") { Text(quoteText(card.obj("quote")), fontSize = 15.sp, color = Ink) }
-            Section("Next step") {
+            val nba = card.obj("next_best_action")
+            Section("Next best action", accent = true) {
+                val ctx = LocalContext.current
                 val ns = card.obj("next_step")
-                Text(row.str("next_action").ifBlank { ns.str("action") } +
-                    (ns.str("due").takeIf { it.isNotBlank() }?.let { " · by ${shortDate(it)}" } ?: ""),
-                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                val action = nba.str("action").ifBlank { row.str("next_action").ifBlank { ns.str("action") } }
+                val whenIso = nba.str("when").ifBlank { ns.str("due") }
+                Text(action + (whenIso.takeIf { it.isNotBlank() }?.let { " · ${shortDate(it)}" } ?: ""),
+                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                if (nba.str("why").isNotBlank()) Text("Why: ${nba.str("why")}", fontSize = 13.sp, color = Quiet)
+                if (nba.str("say_this").isNotBlank()) {
+                    Column(Modifier.fillMaxWidth().background(Ground, RoundedCornerShape(12.dp)).padding(12.dp)) {
+                        Text("SAY THIS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ClayDark)
+                        Text(nba.str("say_this"), fontSize = 14.sp, color = Ink, lineHeight = 20.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (client.str("phone").isNotBlank()) SecondaryButton("Call") {
+                            ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${client.str("phone")}")))
+                        }
+                        SecondaryButton("Send on WhatsApp") { openWhatsApp(ctx, client.str("phone"), nba.str("say_this")) }
+                    }
+                }
                 val nd = card.obj("next_decision")
                 if (nd.str("what").isNotBlank()) Text("Client decides: ${nd.str("what")}" +
                     (nd.str("by_when").takeIf { it.isNotBlank() }?.let { " (by ${shortDate(it)})" } ?: ""),
                     fontSize = 13.sp, color = Quiet)
                 Text("Stage: ${client.str("stage")} → ${row.str("suggested_stage")}", fontSize = 13.sp, color = ClayDark)
             }
+            val plan = card.optJSONArray("close_plan")
+            if (plan != null && plan.length() > 0) Section("Path to the order") {
+                if (card.has("win_probability") && !card.isNull("win_probability"))
+                    Text("Win chance: ${card.optInt("win_probability")}%", fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                        color = if (card.optInt("win_probability") >= 60) Good else ClayDark)
+                (0 until plan.length()).forEach { Text("${it + 1}. ${plan.getString(it)}", fontSize = 13.sp, color = Ink) }
+            }
+            ListSection("Risks to this deal", card.optJSONArray("deal_risks")?.let { a -> (0 until a.length()).map { a.getString(it) } })
             ListSection("Promises", card.optJSONArray("promises")?.objects()?.map {
                 "${if (it.str("by") == "us") "We" else "Client"}: ${it.str("what")}" +
                     (it.str("due").takeIf { d -> d.isNotBlank() }?.let { d -> " · ${shortDate(d)}" } ?: "")

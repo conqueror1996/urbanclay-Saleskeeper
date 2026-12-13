@@ -23,6 +23,11 @@ logging.basicConfig(
 log = logging.getLogger("worker")
 
 
+def code_fingerprint() -> float:
+    """Latest change time of the worker's code; when it changes, the worker restarts to load the update."""
+    return max(f.stat().st_mtime for f in config.BASE_DIR.glob("*.py"))
+
+
 def check_setup() -> None:
     missing = [label for n, label in (("SUPABASE_URL", "SUPABASE_URL"), ("SUPABASE_SERVICE_KEY", "SUPABASE_SECRET_KEY"))
                if not getattr(config, n)]
@@ -40,6 +45,7 @@ def main() -> None:
     log.info("UrbanClay worker started. AI model: %s. Speech-to-text: %s. Zoho: %s",
              config.LLM_MODEL, config.STT_ENGINE, "on" if zoho_client else "off")
 
+    started_code = code_fingerprint()
     last_alert_check = 0.0
     last_backup_day = None
     while True:
@@ -78,6 +84,9 @@ def main() -> None:
             raise
         except Exception:
             log.exception("Loop error; retrying shortly")
+        if code_fingerprint() != started_code:
+            log.info("Code updated: restarting to load the new version")
+            sys.exit(0)   # the Mac/Windows starter brings it straight back up
         time.sleep(config.POLL_SECONDS if not jobs else 1)
 
 

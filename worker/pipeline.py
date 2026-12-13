@@ -59,8 +59,9 @@ def save_card(db, it: dict, client: dict, card: dict, requirement: dict | None) 
     row = db.insert("call_cards", {
         "interaction_id": it["id"], "client_id": client["id"], "salesperson_id": it["salesperson_id"],
         "card": card, "summary": card["summary"], "heat": card["seriousness"]["heat"],
-        "score": card["seriousness"]["score"], "next_action": card["next_step"].get("action"),
-        "next_action_due": card["next_step"].get("due"), "suggested_stage": card["suggested_stage"],
+        "score": card["seriousness"]["score"],
+        "next_action": card["next_best_action"].get("action") or card["next_step"].get("action"),
+        "next_action_due": card["next_best_action"].get("when") or card["next_step"].get("due"), "suggested_stage": card["suggested_stage"],
     }, upsert_on="interaction_id")[0]
 
     db.insert("requirements", {

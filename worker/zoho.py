@@ -86,6 +86,15 @@ def note_text(card: dict) -> str:
         f"Next step: {c['next_step'].get('action') or ''} (due {c['next_step'].get('due') or 'not set'})",
         f"Next decision: {c['next_decision'].get('what') or ''} (by {c['next_decision'].get('by_when') or 'not set'})",
     ]
+    nba = c.get("next_best_action") or {}
+    if nba.get("action"):
+        parts.append(f"Next best action ({nba.get('channel')}, {nba.get('when') or 'asap'}): {nba['action']}")
+        if nba.get("say_this"):
+            parts.append(f"Say this: {nba['say_this']}")
+    if c.get("close_plan"):
+        parts.append("Close plan: " + " > ".join(c["close_plan"]))
+    if c.get("win_probability") is not None:
+        parts.append(f"Win chance: {c['win_probability']}%" + (" | Risks: " + "; ".join(c["deal_risks"]) if c.get("deal_risks") else ""))
     if c.get("promises"):
         parts.append("Promises: " + "; ".join(f"{p['by']}: {p['what']} ({p['due'] or 'no date'})" for p in c["promises"]))
     if c.get("ask_next_call"):

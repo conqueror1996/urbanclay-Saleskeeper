@@ -134,6 +134,12 @@ CARD_REPLY = {
     "suggested_stage": "Samples",
     "summary": "Villa facade in Pune with round columns; wants warm brick look before March.",
     "ask_next_call": ["Installer: own or ours?", "Column diameter"],
+    "next_best_action": {"action": "Courier Crimson Yellow and MultiYellow samples today", "channel": "WhatsApp",
+                         "when": TODAY.isoformat(), "say_this": "Ma'am, dono samples aaj nikal rahe hain.",
+                         "why": "She is choosing between two warm finishes"},
+    "close_plan": ["Samples delivered", "Finish chosen", "Site measure", "Quote", "Advance"],
+    "deal_risks": ["Comparing with stone cladding"],
+    "win_probability": "70",
 }
 
 
@@ -179,6 +185,25 @@ def test_normalize_card_fixes_types_and_dates():
     assert bad["suggested_stage"] == "Rates" and bad["seriousness"]["heat"] == "cold"
 
 
+def test_next_best_action_is_normalised_and_saved():
+    card = normalize_card(CARD_REPLY, load_catalog())
+    nba = card["next_best_action"]
+    assert nba["channel"] == "whatsapp" and nba["when"] == TODAY.isoformat() and "samples" in nba["action"]
+    assert card["win_probability"] == 70 and len(card["close_plan"]) == 5 and card["deal_risks"]
+    # missing next_best_action falls back to the plain next step; junk channel becomes "call"
+    bare = dict(CARD_REPLY, next_best_action={"channel": "pigeon"}, win_probability="lots")
+    c2 = normalize_card(bare, load_catalog())
+    assert c2["next_best_action"]["action"] == "Courier samples" and c2["next_best_action"]["channel"] == "call"
+    assert c2["win_probability"] is None
+    assert "Next best action" in note_text(card) and "Close plan" in note_text(card)
+
+
+def test_prompt_contains_playbook():
+    from analyze import build_card_prompt
+    system, _ = build_card_prompt(load_catalog(), "hello", "call", {"stage": "Samples"}, None, [], [], TODAY)
+    assert "sales playbook" in system and "call 2 days after delivery" in system and "next_best_action" in system
+
+
 def test_quote_uses_rate_card_then_website_range():
     cat = load_catalog()
     card = normalize_card(CARD_REPLY, cat)
@@ -208,6 +233,7 @@ def test_call_end_to_end():
     assert client["heat"] == "hot" and client["lead_score"] == 82 and client["city"] == "Pune"
     card = db.t["call_cards"][0]
     assert card["suggested_stage"] == "Samples" and card["confirmed"] is False
+    assert card["next_action"].startswith("Courier Crimson Yellow") and card["next_action_due"] == TODAY.isoformat()
     assert len(db.t["promises"]) == 2
     assert db.t["requirements"][0]["ask_next"] == ["Installer: own or ours?", "Column diameter"]
     assert db.t["requirements"][0]["profile"]["site"]["area_sqft"] == 600.0
