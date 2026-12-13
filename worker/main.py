@@ -25,7 +25,17 @@ log = logging.getLogger("worker")
 
 def code_fingerprint() -> float:
     """Latest change time of the worker's code; when it changes, the worker restarts to load the update."""
-    return max(f.stat().st_mtime for f in config.BASE_DIR.glob("*.py"))
+    files = list(config.BASE_DIR.glob("*.py")) + [config.BASE_DIR / ".env"]
+    return max(f.stat().st_mtime for f in files if f.exists())
+
+
+def check_ai(llm: LLM) -> None:
+    """Startup check: one tiny request, so the log shows whether the AI service answers."""
+    try:
+        llm.chat("Reply with the single word OK.", "Say OK", json_mode=False)
+        log.info("AI check: %s is answering", config.LLM_MODEL)
+    except Exception as e:  # never stops the worker; the fallbacks still apply
+        log.warning("AI check failed for %s: %s", config.LLM_MODEL, str(e)[:200])
 
 
 def check_setup() -> None:
@@ -44,6 +54,7 @@ def main() -> None:
         zoho_client = Zoho()
     log.info("UrbanClay worker started. AI model: %s. Speech-to-text: %s. Zoho: %s",
              config.LLM_MODEL, config.STT_ENGINE, "on" if zoho_client else "off")
+    check_ai(llm)
 
     started_code = code_fingerprint()
     last_alert_check = 0.0
