@@ -31,11 +31,21 @@ def code_fingerprint() -> float:
 
 def check_ai(llm: LLM) -> None:
     """Startup check: one tiny request, so the log shows whether the AI service answers."""
+    import requests
     try:
-        llm.chat("Reply with the single word OK.", "Say OK", json_mode=False)
-        log.info("AI check: %s is answering", config.LLM_MODEL)
+        r = requests.post(f"{llm.base_url}/chat/completions", timeout=60,
+                          headers={"Authorization": f"Bearer {llm.api_key}"},
+                          json={"model": config.LLM_MODEL, "messages": [{"role": "user", "content": "Say OK"}]})
+        if r.status_code < 400:
+            log.info("AI check: %s is answering", config.LLM_MODEL)
+            return
+        log.warning("AI check: %s not available (error %s): %s", config.LLM_MODEL, r.status_code, r.text[:160])
+        m = requests.get(f"{llm.base_url}/models", timeout=30, headers={"Authorization": f"Bearer {llm.api_key}"})
+        if m.status_code < 400:
+            ids = sorted(x.get("id", "") for x in m.json().get("data", []))
+            log.info("AI check: models available on this account: %s", ", ".join(ids))
     except Exception as e:  # never stops the worker; the fallbacks still apply
-        log.warning("AI check failed for %s: %s", config.LLM_MODEL, str(e)[:200])
+        log.warning("AI check failed: %s", str(e)[:200])
 
 
 def check_setup() -> None:
