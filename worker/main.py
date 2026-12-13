@@ -65,6 +65,10 @@ def main() -> None:
     log.info("UrbanClay worker started. AI model: %s. Speech-to-text: %s. Zoho: %s",
              config.LLM_MODEL, config.STT_ENGINE, "on" if zoho_client else "off")
     check_ai(llm)
+    from analyze import RATES_FILE, load_catalog, write_rates_template
+    if not RATES_FILE.exists():
+        write_rates_template(load_catalog())
+        log.info("Created a blank rate card: %s", RATES_FILE)
 
     started_code = code_fingerprint()
     last_alert_check = 0.0
