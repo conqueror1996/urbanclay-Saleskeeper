@@ -35,7 +35,8 @@ object CallSync {
         }
     }
 
-    /** Returns the number of calls uploaded. */
+    /** Returns the number of calls uploaded. One run at a time, so a call is never uploaded twice. */
+    @Synchronized
     fun run(ctx: Context, api: Api): Int {
         val uid = api.userId ?: return 0
         if (!granted(ctx, Manifest.permission.READ_CALL_LOG) || !granted(ctx, audioPermission())) return 0
