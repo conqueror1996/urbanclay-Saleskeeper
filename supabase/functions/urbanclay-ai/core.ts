@@ -6,7 +6,17 @@ export type Static = {
   catalog_text: string;
   playbook_text: string;
   stages: string[];
-  series: { name: string; category: string; website_range: number[] | null; rate_per_sqft: number | null }[];
+  series: { name: string; category: string; website_range: number[] | null; rate_per_sqft: number | null;
+    price_unit?: string | null; pieces_per_sqft?: number | null }[];
+};
+
+/** One row of public.product_knowledge (editable in Supabase). */
+export type Product = {
+  series: string; category: string | null; what_it_is: string | null; size_mm: string | null; thickness_mm: string | null;
+  weight_kg_m2: string | null; pieces_per_sqft: number | string | null; water_absorption: string | null; firing_c: string | null;
+  price_low: number | string | null; price_high: number | string | null; price_unit: string | null; finishes: string | null;
+  best_for: string | null; avoid_for: string | null; installation: string | null; maintenance: string | null;
+  selling_points: string | null; compare_with: string | null; faq: string | null; keywords: string | null; active?: boolean;
 };
 
 const HEATS = ["hot", "warm", "cold"];
@@ -72,6 +82,9 @@ export function computeQuote(card: any, st: Static, rates: Record<string, number
   const m = card.product_match || {};
   const s = findSeries(st, m.category, m.series);
   if (!area || !s) return { area_sqft: area ?? null, series: s?.name ?? null, total: null, note: "Need area and product to quote" };
+  const pcs = s.pieces_per_sqft ? Number(s.pieces_per_sqft) : null;
+  const pieces = pcs ? Math.ceil(area * pcs * 1.05) : null;          // +5% for cutting and breakage
+  const pieceNote = pieces ? `; about ${pieces.toLocaleString("en-IN")} pieces incl. 5% extra` : "";
   const rate = rates[s.name.toLowerCase()] || (s.rate_per_sqft ? Number(s.rate_per_sqft) : null);
   if (rate) {
     const wastage = rates["wastage %"] || 0, transport = rates["transport per sq ft"] || 0;
@@ -85,14 +98,97 @@ export function computeQuote(card: any, st: Static, rates: Record<string, number
     if (install) parts.push(`installation Rs ${Math.round(area * install).toLocaleString("en-IN")}`);
     parts.push(gst ? `GST ${gst}%` : "+ GST");
     return { area_sqft: area, order_area_sqft: Math.round(orderArea), series: s.name, rate, material: Math.round(material),
-      total: Math.round(total), gst_included: !!gst, note: "Rate card: " + parts.join(", ") };
+      total: Math.round(total), gst_included: !!gst, pieces, note: "Rate card: " + parts.join(", ") + pieceNote };
   }
   if (s.website_range) {
-    const [lo, hi] = s.website_range;
-    return { area_sqft: area, series: s.name, rate_range: [lo, hi], total_range: [Math.round(area * lo), Math.round(area * hi)],
-      note: "Indicative, website range. Add your rate in the rate card" };
+    let [lo, hi] = s.website_range;
+    let unitNote = "";
+    if (s.price_unit === "per piece") {
+      if (!pcs) {
+        return { area_sqft: area, series: s.name, total: null, rate_range: [lo, hi], price_unit: "per piece",
+          note: `Website price Rs ${lo}-${hi} per piece; pieces per sq ft not known yet, confirm with the office` };
+      }
+      unitNote = ` (Rs ${lo}-${hi} per piece x ${pcs} pieces per sq ft)`;
+      lo = Math.round(lo * pcs); hi = Math.round(hi * pcs);
+    }
+    return { area_sqft: area, series: s.name, rate_range: [lo, hi], pieces,
+      total_range: [Math.round(area * lo), Math.round(area * hi)],
+      note: `Indicative, website price Rs ${lo}-${hi} per sq ft${unitNote}${pieceNote}. Add your rate in the rate card` };
   }
-  return { area_sqft: area, series: s.name, total: null, note: "Rate pending in the rate card" };
+  return { area_sqft: area, series: s.name, total: null, pieces, note: "Rate pending in the rate card" + pieceNote };
+}
+
+/** Product list used for quotes, built from the knowledge table (falls back to the built-in list). */
+export function seriesFromProducts(rows: Product[], fallback: Static["series"]): Static["series"] {
+  if (!rows?.length) return fallback;
+  const num = (v: any) => (v === null || v === undefined || v === "" || isNaN(Number(v)) ? null : Number(v));
+  return rows.filter((r) => r.active !== false).map((r) => {
+    const lo = num(r.price_low), hi = num(r.price_high);
+    return { name: r.series, category: r.category || "", rate_per_sqft: null,
+      website_range: lo !== null ? [lo, hi ?? lo] : null, price_unit: r.price_unit || "per sqft",
+      pieces_per_sqft: num(r.pieces_per_sqft) };
+  });
+}
+
+function words(t: string): string { return " " + (t || "").toLowerCase().replace(/[^a-z0-9\u0900-\u097f]+/g, " ") + " "; }
+
+/** The products a conversation is about: keyword and name matches, best first. */
+export function pickProducts(rows: Product[], text: string, profile: any, max = 4): Product[] {
+  const hay = words(text + " " + JSON.stringify(profile?.product_match || "") + " " + JSON.stringify(profile?.design_intent || "") +
+    " " + JSON.stringify(profile?.project || ""));
+  const scored = rows.filter((r) => r.active !== false).map((r) => {
+    let score = 0;
+    const name = words(r.series).trim();
+    if (name && hay.includes(" " + name + " ")) score += 10;
+    for (const k of (r.keywords || "").split(",")) {
+      const kw = words(k).trim();
+      if (kw && hay.includes(" " + kw + " ")) score += kw.includes(" ") ? 3 : 2;
+    }
+    return { r, score };
+  }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score);
+  return scored.slice(0, max).map((x) => x.r);
+}
+
+function priceText(r: Product): string {
+  if (r.price_low === null || r.price_low === undefined || r.price_low === "") return "price on request";
+  const lo = r.price_low, hi = r.price_high ?? r.price_low;
+  return `Rs ${lo}${hi !== lo ? "-" + hi : ""} ${r.price_unit || "per sqft"} (website)`;
+}
+
+export function productLine(r: Product): string {
+  const bits = [r.size_mm ? `${r.size_mm} mm` : null, r.pieces_per_sqft ? `${r.pieces_per_sqft} pcs/sq ft` : null, priceText(r)];
+  return `- ${r.series} [${r.category}]: ${bits.filter(Boolean).join(", ")}. Best for: ${(r.best_for || "").split(".")[0]}.`;
+}
+
+export function productDetail(r: Product): string {
+  const f = (label: string, v: any) => (v === null || v === undefined || v === "" ? `${label}: not known, say you will confirm` : `${label}: ${v}`);
+  return [
+    `### ${r.series} (${r.category})`,
+    r.what_it_is,
+    f("Size (mm)", r.size_mm), f("Thickness (mm)", r.thickness_mm), f("Weight (kg/m2)", r.weight_kg_m2),
+    f("Pieces per sq ft", r.pieces_per_sqft), f("Water absorption", r.water_absorption), f("Firing temperature (C)", r.firing_c),
+    `Price: ${priceText(r)}`, f("Colours / finishes", r.finishes), f("Best for", r.best_for), f("Do not use for", r.avoid_for),
+    f("Installation", r.installation), f("Maintenance", r.maintenance), f("Why clients buy it", r.selling_points),
+    f("Compared with others", r.compare_with), r.faq ? `Known answers: ${r.faq}` : null,
+  ].filter(Boolean).join("\n");
+}
+
+/** Catalogue text for the AI: every product in one line, full detail for the ones this conversation is about. */
+export function knowledgeText(st: Static, rows: Product[], text: string, profile: any, companyFacts = ""): string {
+  if (!rows?.length) return st.catalog_text;
+  const active = rows.filter((r) => r.active !== false);
+  const picked = pickProducts(active, text, profile);
+  const rules = st.catalog_text.includes("Selection rules:") ? st.catalog_text.slice(st.catalog_text.indexOf("Selection rules:")) : "";
+  return [
+    "Company: UrbanClay (claytile.in). Clay Series product catalogue (every product, one line each):",
+    active.map(productLine).join("\n"),
+    picked.length ? "\nFULL PRODUCT DETAILS for the products this conversation is about. Answer product questions " +
+      "(size, thickness, weight, pieces per sq ft, absorption, where to use, installation, colours, price unit) exactly from " +
+      "these facts. If a fact says 'not known', say you will confirm. Never invent specifications.\n" +
+      picked.map(productDetail).join("\n\n") : "",
+    companyFacts ? "\n" + companyFacts : "",
+    "\n" + rules,
+  ].filter(Boolean).join("\n");
 }
 
 export function normalizeCard(raw: any, st: Static, currentStage = "Enquiry", rates: Record<string, number> = {}) {
@@ -182,7 +278,7 @@ const KIND_LABEL: Record<string, string> = { call: "phone call", voice_note: "sa
   web_lead: "website enquiry form (claytile.in). The client has not spoken to us yet: plan the first call" };
 
 export function buildCardPrompt(st: Static, transcript: string, kind: string, client: any, requirement: any,
-  history: any[], promises: any[], todayIso: string, weekday: string): [string, string] {
+  history: any[], promises: any[], todayIso: string, weekday: string, catalog?: string): [string, string] {
   const system =
     "You are a senior sales executive at UrbanClay, an Indian clay cladding company, and an expert in " +
     "architecture and building materials. You write the sales note after every client conversation.\n" +
@@ -193,6 +289,9 @@ export function buildCardPrompt(st: Static, transcript: string, kind: string, cl
     "- Recommend the best product from the catalogue below using the selection rules, and explain why " +
     "in one sentence a client would understand.\n" +
     "- Do not state prices. The system calculates the quote from the rate card.\n" +
+    "- Use the full product details: match the product to the surface, weight limits, exposure and look; " +
+    "if the client asked a technical question (size, thickness, pieces, installation, where it can be used), put the " +
+    "correct answer from the product facts in next_best_action.say_this.\n" +
     "- Convert relative dates (kal, parso, next Friday) into real dates using today's date.\n" +
     "- Score seriousness 0-100: budget known, timeline under 3 months, decision-maker on call, site ready, " +
     "asked for samples or quote all raise it; only asking price, no project details, or going silent lower it.\n" +
@@ -204,7 +303,7 @@ export function buildCardPrompt(st: Static, transcript: string, kind: string, cl
     "or playbook. Lay out close_plan (steps left to the order), deal_risks, and win_probability 0-100.\n" +
     `- suggested_stage must be one of: ${st.stages.join(", ")}.\n` +
     "Reply with ONE JSON object in exactly this shape:\n" +
-    pyJson(st.card_schema) + "\n\n" + st.catalog_text + "\n\n" + st.playbook_text;
+    pyJson(st.card_schema) + "\n\n" + (catalog || st.catalog_text) + "\n\n" + st.playbook_text;
   const past = history.map((h) => `- ${String(h.created_at || "").slice(0, 10)}: ${h.summary || ""}`).join("\n") || "none";
   const open = promises.map((p) => `- ${p.by_party}: ${p.what} (due ${p.due_date ?? "None"})`).join("\n") || "none";
   const user =
@@ -218,7 +317,8 @@ export function buildCardPrompt(st: Static, transcript: string, kind: string, cl
   return [system, user];
 }
 
-export function buildReplyPrompt(st: Static, client: any, profile: any, messages: string[], promises: any[]): [string, string] {
+export function buildReplyPrompt(st: Static, client: any, profile: any, messages: string[], promises: any[],
+  catalog?: string): [string, string] {
   const system =
     "You are an UrbanClay salesperson replying on WhatsApp. Write ONE short, warm, professional reply " +
     "(max 3 sentences) in the same language style the client used (Hindi, English or Hinglish in Latin script). " +
@@ -228,7 +328,7 @@ export function buildReplyPrompt(st: Static, client: any, profile: any, messages
     "thanking, acknowledging, confirming, saying goodbye or sending something with nothing asked or pending; " +
     "true when they ask, request, complain, share a requirement, or expect us to act.\n" +
     'Reply as JSON: {"needs_reply": true, "question_summary": "what the client asked, in English, one line", ' +
-    '"reply": "..."}\n\n' + st.catalog_text + "\n\n" + st.playbook_text;
+    '"reply": "..."}\n\n' + (catalog || st.catalog_text) + "\n\n" + st.playbook_text;
   const open = promises.map((p) => `- ${p.by_party}: ${p.what} (due ${p.due_date ?? "None"})`).join("\n") || "none";
   const user =
     `Client: ${client?.name || "unknown"}, stage ${client?.stage}\n` +
