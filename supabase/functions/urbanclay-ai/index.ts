@@ -4,7 +4,7 @@
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
-  addQuestionToBrief, buildBrief, buildCardPrompt, buildReplyPrompt, isAcknowledgement, knowledgeText, mergeProfile, normalizeCard, normalizePhone,
+  addQuestionToBrief, approxTokens, buildBrief, trimTranscript, buildCardPrompt, buildReplyPrompt, isAcknowledgement, knowledgeText, mergeProfile, normalizeCard, normalizePhone,
   parseJson, seriesFromProducts, type Guide, type Product, type Static,
 } from "./core.ts";
 import STATIC from "./static.json" with { type: "json" };
@@ -138,8 +138,19 @@ async function analyse(it: any, client: any, text: string, kind: string) {
   const promises = await q<any[]>(db.from("promises").select("*").eq("client_id", client.id).eq("done", false));
   const kb = await knowledge();
   const stRun: Static = { ...st, series: seriesFromProducts(kb.rows, st.series) };
-  const catalog = knowledgeText(st, kb.rows, text, req?.profile, kb.facts, kb.guides);
-  const [system, user] = buildCardPrompt(stRun, text, kind, client, req, history, promises, todayIst(), weekdayIst(), catalog);
+  // Groq free tier allows about 7,000 input tokens a minute: keep every request under ~6,000.
+  const BUDGET = Number(env("PROMPT_TOKEN_BUDGET", "6000"));
+  let catalog = knowledgeText(st, kb.rows, text, req?.profile, kb.facts, kb.guides);
+  let [system, user] = buildCardPrompt(stRun, text, kind, client, req, history, promises, todayIst(), weekdayIst(), catalog);
+  if (approxTokens(system + user) > BUDGET) {        // 1) drop the detailed product sheets, keep the guide and colours
+    catalog = knowledgeText(st, kb.rows.map((r) => ({ ...r, keywords: "" })), "", {}, kb.facts, kb.guides);
+    [system, user] = buildCardPrompt(stRun, text, kind, client, req, history, promises, todayIst(), weekdayIst(), catalog);
+  }
+  if (approxTokens(system + user) > BUDGET) {        // 2) shorten the middle of a very long conversation
+    const room = BUDGET - approxTokens(system + user) + approxTokens(text);
+    const short = trimTranscript(text, Math.max(800, room - 100));
+    [system, user] = buildCardPrompt(stRun, short, kind, client, req, history, promises, todayIst(), weekdayIst(), catalog);
+  }
   const card = normalizeCard(await chatJson(system, user, CARD_MODELS), stRun, client.stage || "Enquiry", await rates());
   const nba = card.next_best_action;
   await q(db.from("call_cards").upsert({

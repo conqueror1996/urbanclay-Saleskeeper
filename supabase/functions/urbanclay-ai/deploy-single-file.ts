@@ -207,8 +207,8 @@ function priceText(r: Product): string {
 }
 
 function productLine(r: Product): string {
-  const bits = [r.size_mm ? `${r.size_mm} mm` : null, r.pieces_per_sqft ? `${r.pieces_per_sqft} pcs/sq ft` : null, priceText(r)];
-  return `- ${r.series} [${r.category}]: ${bits.filter(Boolean).join(", ")}. Best for: ${(r.best_for || "").split(".")[0]}.`;
+  const bits = [r.size_mm ? `${r.size_mm.split(" (")[0]} mm` : null, priceText(r).replace(" (website)", "")];
+  return `- ${r.series} [${r.category}]: ${bits.filter(Boolean).join(", ")}`;
 }
 
 function productDetail(r: Product): string {
@@ -229,9 +229,8 @@ function knowledgeText(st: Static, rows: Product[], text: string, profile: any, 
   guides: Guide[] = []): string {
   if (!rows?.length) return st.catalog_text;
   const active = rows.filter((r) => r.active !== false);
-  const picked = pickProducts(active, text, profile, 4, guides);
+  const picked = pickProducts(active, text, profile, 3, guides);
   const places = matchGuides(guides, text, profile);
-  const others = (guides || []).filter((g) => g.active !== false && !places.includes(g));
   const rules = st.catalog_text.includes("Selection rules:") ? st.catalog_text.slice(st.catalog_text.indexOf("Selection rules:")) : "";
   return [
     "Company: UrbanClay (claytile.in). Clay Series product catalogue (every product, one line each):",
@@ -242,7 +241,6 @@ function knowledgeText(st: Static, rows: Product[], text: string, profile: any, 
       picked.map(productDetail).join("\n\n") : "",
     places.length ? "\nWHERE TO USE WHAT for the places in this conversation (follow this when matching products to places):\n" +
       places.map((g) => guideLine(g) + (g.note ? " " + g.note : "")).join("\n") : "",
-    others.length ? "\nWhere to use what, other places:\n" + others.map(guideLine).join("\n") : "",
     "\nCOLOUR / FINISH NAME -> PRODUCT (a client naming a colour means that product):\n" + colourIndex(active),
     companyFacts ? "\n" + companyFacts : "",
     "\n" + rules,
@@ -439,6 +437,17 @@ function pyJson(v: any): string {
 
 const KIND_LABEL: Record<string, string> = { call: "phone call", voice_note: "salesperson voice note",
   web_lead: "website enquiry form (claytile.in). The client has not spoken to us yet: plan the first call" };
+
+/** Rough token count (Hinglish and JSON run about 3.2 characters per token). */
+const approxTokens = (t: string) => Math.ceil((t || "").length / 3.2);
+
+/** Keep a long transcript inside the budget: keep the start and the end, shorten the middle. */
+function trimTranscript(t: string, maxTokens: number): string {
+  if (approxTokens(t) <= maxTokens) return t;
+  const keep = Math.floor(maxTokens * 3.2);
+  const head = Math.floor(keep * 0.6), tail = keep - head;
+  return t.slice(0, head) + "\n[... middle of the conversation shortened ...]\n" + t.slice(-tail);
+}
 
 function profileWithoutBrief(p: any): any {
   const { brief: _b, ...rest } = p || {};
@@ -671,8 +680,19 @@ async function analyse(it: any, client: any, text: string, kind: string) {
   const promises = await q<any[]>(db.from("promises").select("*").eq("client_id", client.id).eq("done", false));
   const kb = await knowledge();
   const stRun: Static = { ...st, series: seriesFromProducts(kb.rows, st.series) };
-  const catalog = knowledgeText(st, kb.rows, text, req?.profile, kb.facts, kb.guides);
-  const [system, user] = buildCardPrompt(stRun, text, kind, client, req, history, promises, todayIst(), weekdayIst(), catalog);
+  // Groq free tier allows about 7,000 input tokens a minute: keep every request under ~6,000.
+  const BUDGET = Number(env("PROMPT_TOKEN_BUDGET", "6000"));
+  let catalog = knowledgeText(st, kb.rows, text, req?.profile, kb.facts, kb.guides);
+  let [system, user] = buildCardPrompt(stRun, text, kind, client, req, history, promises, todayIst(), weekdayIst(), catalog);
+  if (approxTokens(system + user) > BUDGET) {        // 1) drop the detailed product sheets, keep the guide and colours
+    catalog = knowledgeText(st, kb.rows.map((r) => ({ ...r, keywords: "" })), "", {}, kb.facts, kb.guides);
+    [system, user] = buildCardPrompt(stRun, text, kind, client, req, history, promises, todayIst(), weekdayIst(), catalog);
+  }
+  if (approxTokens(system + user) > BUDGET) {        // 2) shorten the middle of a very long conversation
+    const room = BUDGET - approxTokens(system + user) + approxTokens(text);
+    const short = trimTranscript(text, Math.max(800, room - 100));
+    [system, user] = buildCardPrompt(stRun, short, kind, client, req, history, promises, todayIst(), weekdayIst(), catalog);
+  }
   const card = normalizeCard(await chatJson(system, user, CARD_MODELS), stRun, client.stage || "Enquiry", await rates());
   const nba = card.next_best_action;
   await q(db.from("call_cards").upsert({
