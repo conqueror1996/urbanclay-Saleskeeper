@@ -4,7 +4,7 @@
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
-  buildCardPrompt, buildReplyPrompt, isAcknowledgement, knowledgeText, mergeProfile, normalizeCard, normalizePhone,
+  addQuestionToBrief, buildBrief, buildCardPrompt, buildReplyPrompt, isAcknowledgement, knowledgeText, mergeProfile, normalizeCard, normalizePhone,
   parseJson, seriesFromProducts, type Product, type Static,
 } from "./core.ts";
 import STATIC from "./static.json" with { type: "json" };
@@ -145,8 +145,11 @@ async function analyse(it: any, client: any, text: string, kind: string) {
     next_action: nba.action || card.next_step.action, next_action_due: nba.when || card.next_step.due,
     suggested_stage: card.suggested_stage,
   }, { onConflict: "interaction_id" }));
+  const profile = mergeProfile(req?.profile, card, nowIso());
+  const source = { call: "Phone call", voice_note: "Voice note", wa_export: "WhatsApp chat", web_lead: "Website form" }[kind] || "Conversation";
+  profile.brief = buildBrief(req?.profile?.brief, card, profile, nowIso(), source);
   await q(db.from("requirements").upsert({
-    client_id: client.id, profile: mergeProfile(req?.profile, card, nowIso()), ask_next: card.ask_next_call, updated_at: nowIso(),
+    client_id: client.id, profile, ask_next: profile.brief.to_ask, updated_at: nowIso(),
   }, { onConflict: "client_id" }));
   if (card.promises.length) {
     await q(db.from("promises").insert(card.promises.map((p: any) => ({
@@ -302,6 +305,12 @@ async function replyAlerts() {
       const catalog = knowledgeText(st, kb.rows, texts.join("\n"), req?.profile, kb.facts);
       try { out = await chatJson(...buildReplyPrompt(st, client, req?.profile || {}, texts, promises, catalog), REPLY_MODELS); }
       catch (e) { console.warn("Suggested reply failed", e); }
+      if (out.needs_reply !== false && out.question_summary) {
+        const full = (await q<any[]>(db.from("requirements").select("profile").eq("client_id", clientId)))[0];
+        const prof = full?.profile || {};
+        prof.brief = addQuestionToBrief(prof.brief, out.question_summary, out.reply || "", nowIso());
+        await q(db.from("requirements").upsert({ client_id: clientId, profile: prof, updated_at: nowIso() }, { onConflict: "client_id" }));
+      }
       const asked = texts.some((t) => t.includes("?"));
       if (out.needs_reply === false && !asked) {        // e.g. "Theek hai, kal site pe milte hain"
         await close();

@@ -215,7 +215,9 @@ export function normalizeCard(raw: any, st: Static, currentStage = "Enquiry", ra
   card.promises = card.promises
     .filter((p: any) => p && typeof p === "object" && String(p.what || "").trim())
     .map((p: any) => ({ by: p.by === "client" ? "client" : "us", what: String(p.what).trim(), due: dateOrNull(p.due) }));
-  card.questions = card.questions.filter((q: any) => q && typeof q === "object" && q.q);
+  card.questions = card.questions.filter((q: any) => q && typeof q === "object" && q.q)
+    .map((q: any) => ({ q: String(q.q).trim(), answered: asBool(q.answered) === true, answer: typeof q.answer === "string" ? q.answer.trim() : "" }));
+  card.products_interested = card.products_interested.filter((x: any) => typeof x === "string" && x.trim()).slice(0, 5);
   card.objections = card.objections.filter((o: any) => o && typeof o === "object" && o.detail);
   card.ask_next_call = card.ask_next_call.filter((a: any) => typeof a === "string" && a.trim()).slice(0, 6);
   card.next_step.due = dateOrNull(card.next_step.due);
@@ -252,6 +254,89 @@ export function mergeProfile(old: any, card: any, nowIso: string) {
   return profile;
 }
 
+// ---------------------------------------------------------------- client brief
+// One always-current page per client: what they asked (answered or not), what we still need to ask,
+// which products fit, and the next message to send. Rebuilt after every call, chat or website enquiry.
+
+function qKey(t: string): Set<string> {
+  const stop = new Set("the a an is are do does can you your we our for of to in on it this that what how much many kya hai ka ki ke".split(" "));
+  return new Set((t || "").toLowerCase().replace(/[^a-z0-9\u0900-\u097f ]+/g, " ").split(/\s+/).filter((w) => w.length > 1 && !stop.has(w)));
+}
+function sameQuestion(a: string, b: string): boolean {
+  const x = qKey(a), y = qKey(b);
+  if (!x.size || !y.size) return false;
+  let both = 0;
+  for (const w of x) if (y.has(w)) both++;
+  return both / Math.min(x.size, y.size) >= 0.6;
+}
+
+/** Facts every quote or decision needs; returns the ones still missing, as questions. */
+export function missingFacts(profile: any): string[] {
+  const p = profile || {};
+  const has = (v: any) => v !== null && v !== undefined && v !== "" && v !== "unknown" && !(Array.isArray(v) && (!v.length || v.every((x: any) => !x || String(x).includes("|"))));
+  const surfaces = (p.project?.surfaces || []).join(" ").toLowerCase();
+  const walls = /wall|facade|elevation|column|interior/.test(surfaces);
+  const out: string[] = [];
+  if (!has(p.project?.surfaces)) out.push("Where will it go: front elevation, interior wall, column, floor, roof, ceiling or jaali screen?");
+  if (!has(p.site?.area_sqft)) out.push("Approximate area in sq ft (or wall length x height)");
+  if (!has(p.client?.city)) out.push("Site city / delivery location");
+  if (!has(p.design_intent?.look) && !has(p.design_intent?.colours_liked)) out.push("Look and colours they like: ask for reference photos on WhatsApp");
+  if (walls && !has(p.site?.wall_condition)) out.push("Wall condition: new plaster, painted, or existing tiles? Inside or outside?");
+  if (!has(p.commercial?.timeline)) out.push("When do they need the material on site?");
+  if (!has(p.commercial?.budget)) out.push("Budget range");
+  if (p.commercial?.decision_maker !== true && p.commercial?.decision_maker !== false) out.push("Who takes the final decision (owner, architect, builder)?");
+  if (!has(p.client?.role)) out.push("Are they the homeowner, architect, builder or contractor?");
+  return out;
+}
+
+export function buildBrief(old: any, card: any, profile: any, nowIso: string, source: string): any {
+  const b: any = { asked: [...(old?.asked || [])], products: { ...(old?.products || {}) } };
+  for (const q of card.questions || []) {
+    const hit = b.asked.find((a: any) => sameQuestion(a.q, q.q));
+    if (hit) {
+      hit.last_asked = nowIso;
+      if (q.answered) hit.answered = true;
+      if (q.answer && q.answer.length >= (hit.answer || "").length) hit.answer = q.answer;
+    } else {
+      b.asked.push({ q: q.q, answered: !!q.answered, answer: q.answer || "", first_asked: nowIso, last_asked: nowIso, source });
+    }
+  }
+  b.asked = b.asked.slice(-25);
+  const pm = card.product_match || {};
+  const interested = new Set<string>([...(b.products.interested || []), ...(card.products_interested || [])]);
+  b.products = {
+    interested: [...interested].slice(-6),
+    recommended: pm.series || b.products.recommended || "",
+    finish: pm.finish || b.products.finish || "",
+    reason: pm.reason || b.products.reason || "",
+    alternative: pm.alternative || b.products.alternative || "",
+    colours_liked: profile?.design_intent?.colours_liked || "",
+    colours_disliked: profile?.design_intent?.colours_disliked || "",
+  };
+  const missing = missingFacts(profile);
+  const extra = (card.ask_next_call || []).filter((a: string) => !missing.some((m) => sameQuestion(m, a)));
+  b.to_ask = [...missing, ...extra].slice(0, 8);
+  b.client_wants = card.client_wants || old?.client_wants || "";
+  const nba = card.next_best_action || {};
+  b.connect = { message: nba.say_this || "", action: nba.action || "", channel: nba.channel || "call", when: nba.when || null, why: nba.why || "" };
+  b.open_questions = b.asked.filter((a: any) => !a.answered).length;
+  b.updated = nowIso;
+  return b;
+}
+
+/** A WhatsApp question that has not been answered yet goes into the brief with the suggested answer. */
+export function addQuestionToBrief(old: any, question: string, answer: string, nowIso: string): any {
+  const b: any = { ...(old || {}), asked: [...(old?.asked || [])] };
+  if (!question) return b;
+  const hit = b.asked.find((a: any) => sameQuestion(a.q, question));
+  if (hit) { hit.last_asked = nowIso; if (answer && !hit.answer) hit.answer = answer; }
+  else b.asked.push({ q: question, answered: false, answer: answer || "", first_asked: nowIso, last_asked: nowIso, source: "WhatsApp" });
+  b.asked = b.asked.slice(-25);
+  b.open_questions = b.asked.filter((a: any) => !a.answered).length;
+  b.updated = nowIso;
+  return b;
+}
+
 const ACK_WORDS = new Set(("ok okay okk okkk k kk okie oki thanks thank you thanku thankyou thx ty tnx welcome noted done " +
   "sure fine great good nice cool perfect received got it yes yeah yup ji haan han ha hmm hm acha accha achha theek " +
   "thik hai h sir maam madam bhai dhanyavad dhanyawad shukriya mil gaya gya milgaya will do check and a the very much " +
@@ -277,6 +362,11 @@ export function pyJson(v: any): string {
 const KIND_LABEL: Record<string, string> = { call: "phone call", voice_note: "salesperson voice note",
   web_lead: "website enquiry form (claytile.in). The client has not spoken to us yet: plan the first call" };
 
+function profileWithoutBrief(p: any): any {
+  const { brief: _b, ...rest } = p || {};
+  return rest;
+}
+
 export function buildCardPrompt(st: Static, transcript: string, kind: string, client: any, requirement: any,
   history: any[], promises: any[], todayIso: string, weekday: string, catalog?: string): [string, string] {
   const system =
@@ -289,6 +379,11 @@ export function buildCardPrompt(st: Static, transcript: string, kind: string, cl
     "- Recommend the best product from the catalogue below using the selection rules, and explain why " +
     "in one sentence a client would understand.\n" +
     "- Do not state prices. The system calculates the quote from the rate card.\n" +
+    "- questions: list EVERY question the client asked (product, price, size, delivery, installation, samples...), " +
+    "say whether we answered it in this conversation, and always give the correct answer from the product facts so " +
+    "the salesperson can reply. If the facts do not cover it, leave answer empty.\n" +
+    "- products_interested: catalogue products the client mentioned or asked about; product_match: the best fit.\n" +
+    "- next_best_action.say_this must first answer the client's open questions, then move the deal forward.\n" +
     "- Use the full product details: match the product to the surface, weight limits, exposure and look; " +
     "if the client asked a technical question (size, thickness, pieces, installation, where it can be used), put the " +
     "correct answer from the product facts in next_best_action.say_this.\n" +
@@ -310,7 +405,9 @@ export function buildCardPrompt(st: Static, transcript: string, kind: string, cl
     `Today: ${todayIso} (${weekday})\n` +
     `Conversation type: ${KIND_LABEL[kind] || "WhatsApp chat"}\n` +
     `Current stage: ${client?.stage || "Enquiry"}\n` +
-    `Known requirement so far: ${pyJson(requirement?.profile || {})}\n` +
+    `Known requirement so far: ${pyJson(profileWithoutBrief(requirement?.profile))}\n` +
+    `Client questions still unanswered: ${(requirement?.profile?.brief?.asked || []).filter((a: any) => !a.answered)
+      .map((a: any) => a.q).join(" | ") || "none"}\n` +
     `Earlier notes:\n${past}\n` +
     `Open promises:\n${open}\n\n` +
     `Transcript:\n${transcript}`;
@@ -332,7 +429,7 @@ export function buildReplyPrompt(st: Static, client: any, profile: any, messages
   const open = promises.map((p) => `- ${p.by_party}: ${p.what} (due ${p.due_date ?? "None"})`).join("\n") || "none";
   const user =
     `Client: ${client?.name || "unknown"}, stage ${client?.stage}\n` +
-    `Client file: ${pyJson(profile || {})}\n` +
+    `Client file: ${pyJson(profileWithoutBrief(profile))}\n` +
     `Open promises:\n${open}\n\n` +
     "Unanswered messages from the client:\n" + messages.map((m) => `- ${m}`).join("\n");
   return [system, user];

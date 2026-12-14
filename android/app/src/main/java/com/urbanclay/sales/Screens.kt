@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -495,6 +496,7 @@ fun ClientScreen(api: Api, id: String, nav: Nav) {
 
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ClientBrief(profile.obj("brief"), client.str("phone"))
             val nd = profile.obj("next_decision")
             if (nd.str("what").isNotBlank()) {
                 Column(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(16.dp)).padding(16.dp)) {
@@ -519,7 +521,7 @@ fun ClientScreen(api: Api, id: String, nav: Nav) {
                 }
             }
             val ask = req.optJSONArray("ask_next")
-            if (ask != null && ask.length() > 0) Section("Ask on the next call", accent = true) {
+            if (profile.obj("brief").length() == 0 && ask != null && ask.length() > 0) Section("Ask on the next call", accent = true) {
                 (0 until ask.length()).forEach { Text("• ${ask.getString(it)}", fontSize = 13.sp, color = Ink) }
             }
             if (promises.isNotEmpty()) Section("Promises") {
@@ -553,6 +555,75 @@ fun ClientScreen(api: Api, id: String, nav: Nav) {
             Text("Not a client? Stop capturing and delete their messages", fontSize = 13.sp, color = Quiet,
                 modifier = Modifier.clickable { blocking = true }.padding(vertical = 8.dp))
             Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Client brief
+// What the client wants, every question they asked (answered or not, with the right answer),
+// what we still need to ask, which products fit, and the message to send next.
+@Composable
+private fun ClientBrief(brief: JSONObject, phone: String) {
+    if (brief.length() == 0) return
+    val ctx = LocalContext.current
+    val wants = brief.str("client_wants")
+    if (wants.isNotBlank()) {
+        Column(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(16.dp)).padding(16.dp)) {
+            Text("WHAT THEY WANT", fontSize = 12.sp, color = Color(0xFFE7C3B0), fontWeight = FontWeight.SemiBold)
+            Text(wants, fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.SemiBold, lineHeight = 21.sp)
+        }
+    }
+    val asked = brief.optJSONArray("asked")
+    if (asked != null && asked.length() > 0) {
+        val items = (0 until asked.length()).map { asked.getJSONObject(it) }
+        val open = items.count { !it.optBoolean("answered") }
+        Section(if (open > 0) "What they asked · $open not answered" else "What they asked · all answered", accent = open > 0) {
+            items.sortedBy { it.optBoolean("answered") }.forEach { a ->
+                val done = a.optBoolean("answered")
+                Row(verticalAlignment = Alignment.Top) {
+                    Text(if (done) "✓" else "?", fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        color = if (done) Good else ClayDark, modifier = Modifier.width(22.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(a.str("q"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                        if (a.str("answer").isNotBlank())
+                            Text("Answer: ${a.str("answer")}", fontSize = 13.sp, color = Quiet, lineHeight = 18.sp)
+                        Text("${a.str("source").ifBlank { "Conversation" }} · ${shortDate(a.str("last_asked"))}",
+                            fontSize = 11.sp, color = Quiet)
+                    }
+                }
+                if (!done && a.str("answer").isNotBlank() && phone.isNotBlank()) {
+                    SecondaryButton("Send this answer on WhatsApp") { openWhatsApp(ctx, phone, a.str("answer")) }
+                }
+            }
+        }
+    }
+    val toAsk = brief.optJSONArray("to_ask")
+    if (toAsk != null && toAsk.length() > 0) Section("Still to ask") {
+        (0 until toAsk.length()).forEach { Text("• ${toAsk.getString(it)}", fontSize = 13.sp, color = Ink, lineHeight = 18.sp) }
+    }
+    val pr = brief.obj("products")
+    if (pr.str("recommended").isNotBlank() || (pr.optJSONArray("interested")?.length() ?: 0) > 0) Section("Products") {
+        val interested = pr.optJSONArray("interested")
+        if (interested != null && interested.length() > 0)
+            Text("Interested in: " + (0 until interested.length()).joinToString(", ") { interested.getString(it) }, fontSize = 13.sp, color = Ink)
+        if (pr.str("recommended").isNotBlank()) Text("Best fit: ${pr.str("recommended")}" +
+            (pr.str("finish").takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+        if (pr.str("reason").isNotBlank()) Text(pr.str("reason"), fontSize = 13.sp, color = Quiet)
+        if (pr.str("alternative").isNotBlank()) Text("Also consider: ${pr.str("alternative")}", fontSize = 13.sp, color = Quiet)
+        if (pr.str("colours_liked").isNotBlank()) Text("Likes: ${pr.str("colours_liked")}", fontSize = 13.sp, color = Ink)
+        if (pr.str("colours_disliked").isNotBlank()) Text("Dislikes: ${pr.str("colours_disliked")}", fontSize = 13.sp, color = Ink)
+    }
+    val c = brief.obj("connect")
+    if (c.str("message").isNotBlank()) Section("Connect next", accent = true) {
+        if (c.str("action").isNotBlank()) Text(c.str("action") + (c.str("when").takeIf { it.isNotBlank() }?.let { " · ${shortDate(it)}" } ?: ""),
+            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+        Column(Modifier.fillMaxWidth().background(Ground, RoundedCornerShape(12.dp)).padding(12.dp)) {
+            Text("SAY THIS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ClayDark)
+            Text(c.str("message"), fontSize = 14.sp, color = Ink, lineHeight = 20.sp)
+        }
+        if (phone.isNotBlank()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SecondaryButton("Call") { ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone"))) }
+            SecondaryButton("Send on WhatsApp") { openWhatsApp(ctx, phone, c.str("message")) }
         }
     }
 }
