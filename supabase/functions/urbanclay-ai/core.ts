@@ -296,7 +296,7 @@ export function buildBrief(old: any, card: any, profile: any, nowIso: string, so
     if (hit) {
       hit.last_asked = nowIso;
       if (q.answered) hit.answered = true;
-      if (q.answer && q.answer.length >= (hit.answer || "").length) hit.answer = q.answer;
+      if (q.answer) hit.answer = q.answer;          // newest answer wins (product facts may have been corrected)
     } else {
       b.asked.push({ q: q.q, answered: !!q.answered, answer: q.answer || "", first_asked: nowIso, last_asked: nowIso, source });
     }
