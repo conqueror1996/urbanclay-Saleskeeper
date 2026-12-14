@@ -162,12 +162,17 @@ fun SetupScreen(activity: MainActivity, api: Api, nav: Nav, onLogout: () -> Unit
     LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(1500); tick++ } }   // refresh ticks after returning from Settings
     val permsOk = remember(tick) { phonePermissions().all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED } }
     val listenerOk = remember(tick) { listenerEnabled(ctx) }
+    val batteryOk = remember(tick) {
+        (ctx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager)
+            .isIgnoringBatteryOptimizations(ctx.packageName)
+    }
+    val recordingOk = remember(tick) { CallSync.lastCallNote(ctx)?.contains("uploaded") == true }
 
     Column(Modifier.fillMaxSize().background(Ground)) {
         Header("Phone setup", "One time, about 2 minutes", onBack = nav.back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Step("1. Turn on call recording", false,
+            Step("1. Turn on call recording", recordingOk,
                 "In your Phone app: Settings › Call recording › Record all calls automatically. " +
                     "Tell clients: \"Ye call quality ke liye record ho rahi hai.\"") {
                 activity.startActivity(Intent(Intent.ACTION_DIAL))
@@ -182,8 +187,9 @@ fun SetupScreen(activity: MainActivity, api: Api, nav: Nav, onLogout: () -> Unit
                     "Family and friends saved in your contacts are never captured, and group chats are skipped.") {
                 activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             }
-            Step("4. Keep the app running in the background", false,
-                "Settings opens: set battery to \"Unrestricted\" / \"Don't optimise\" for UrbanClay Sales.") {
+            Step("4. Keep the app running in the background", batteryOk,
+                "Settings opens: set battery to \"Unrestricted\" / \"Don't optimise\" for UrbanClay Sales. " +
+                    "On realme also turn on \"Allow background activity\" and \"Allow auto launch\".") {
                 activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}")))
             }
             var business by remember { mutableStateOf(Privacy.isBusinessPhone(ctx)) }
@@ -211,7 +217,9 @@ fun SetupScreen(activity: MainActivity, api: Api, nav: Nav, onLogout: () -> Unit
 private fun Step(title: String, done: Boolean, help: String, onClick: () -> Unit) {
     Section(title, accent = !done) {
         Text(help, fontSize = 13.sp, color = Ink)
-        if (done) Text("Done ✓", color = Good, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-        else PrimaryButton("Open", Modifier.fillMaxWidth()) { onClick() }
+        if (done) {
+            Text("Done ✓", color = Good, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            SecondaryButton("Check again") { onClick() }
+        } else PrimaryButton("Open", Modifier.fillMaxWidth()) { onClick() }
     }
 }
