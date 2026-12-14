@@ -178,7 +178,8 @@ export function pyJson(v: any): string {
   return JSON.stringify(v);
 }
 
-const KIND_LABEL: Record<string, string> = { call: "phone call", voice_note: "salesperson voice note" };
+const KIND_LABEL: Record<string, string> = { call: "phone call", voice_note: "salesperson voice note",
+  web_lead: "website enquiry form (claytile.in). The client has not spoken to us yet: plan the first call" };
 
 export function buildCardPrompt(st: Static, transcript: string, kind: string, client: any, requirement: any,
   history: any[], promises: any[], todayIso: string, weekday: string): [string, string] {

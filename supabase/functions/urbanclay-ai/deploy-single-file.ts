@@ -184,7 +184,8 @@ function pyJson(v: any): string {
   return JSON.stringify(v);
 }
 
-const KIND_LABEL: Record<string, string> = { call: "phone call", voice_note: "salesperson voice note" };
+const KIND_LABEL: Record<string, string> = { call: "phone call", voice_note: "salesperson voice note",
+  web_lead: "website enquiry form (claytile.in). The client has not spoken to us yet: plan the first call" };
 
 function buildCardPrompt(st: Static, transcript: string, kind: string, client: any, requirement: any,
   history: any[], promises: any[], todayIso: string, weekday: string): [string, string] {
@@ -397,6 +398,30 @@ async function analyse(it: any, client: any, text: string, kind: string) {
     if (v && v !== "unknown" && !client[f as string]) updates[f as string] = v;
   }
   await q(db.from("clients").update(updates).eq("id", client.id));
+  return card;
+}
+
+// ---------------------------------------------------------------- website enquiry: "call now" alert
+async function webLeadAlert(it: any, client: any, card: any) {
+  const what = [card?.product_match?.series, card?.site?.area_sqft ? `${card.site.area_sqft} sq ft` : null,
+    client.city || card?.client?.city].filter((x: any) => x && x !== "unknown").join(", ");
+  const values = { kind: "waiting_reply", status: "open", waiting_since: it.occurred_at, updated_at: nowIso(),
+    question: "New website enquiry" + (what ? ": " + what : "") + ". Call within 10 minutes.",
+    suggested_reply: card?.next_best_action?.say_this || null, salesperson_id: it.salesperson_id };
+  const open = await q<any[]>(db.from("alerts").select("id").eq("client_id", client.id).eq("kind", "waiting_reply").neq("status", "handled"));
+  if (open.length) await q(db.from("alerts").update(values).eq("id", open[0].id));
+  else await q(db.from("alerts").insert({ ...values, client_id: client.id }));
+}
+
+// Website lead alert closes itself once someone calls or replies to that client.
+async function closeAnsweredWebLeads() {
+  const open = await q<any[]>(db.from("alerts").select("id,client_id,waiting_since").eq("kind", "waiting_reply")
+    .neq("status", "handled").like("question", "New website enquiry%"));
+  for (const a of open) {
+    const answered = await q<any[]>(db.from("interactions").select("id").eq("client_id", a.client_id)
+      .in("kind", ["call", "voice_note", "wa_reply"]).gt("occurred_at", a.waiting_since).limit(1));
+    if (answered.length) await q(db.from("alerts").update({ status: "handled", updated_at: nowIso() }).eq("id", a.id));
+  }
 }
 
 // ---------------------------------------------------------------- one interaction
@@ -440,6 +465,10 @@ async function processNext(): Promise<string | null> {
       patch.status = "ready";
     } else if (it.kind === "wa_export") {
       await analyse(it, client, it.body || "", it.kind);
+      patch.status = "ready";
+    } else if (it.kind === "web_lead") {
+      const card: any = await analyse(it, client, it.body || "", it.kind);
+      await webLeadAlert(it, client, card);
       patch.status = "ready";
     } else {
       await q(db.from("clients").update({ last_contact_at: it.occurred_at }).eq("id", client.id));
@@ -571,7 +600,7 @@ Deno.serve(async (req) => {
       if (r === "busy") break;                         // rate limit: stop for this minute
     }
     if (task === "tick") {
-      for (const [name, fn] of [["confirm", applyConfirmed], ["blocked", purgeBlocked], ["replies", replyAlerts], ["promises", promiseAlerts]] as const) {
+      for (const [name, fn] of [["confirm", applyConfirmed], ["blocked", purgeBlocked], ["replies", replyAlerts], ["promises", promiseAlerts], ["webleads", closeAnsweredWebLeads]] as const) {
         try { await fn(); } catch (e) { errors.push(`${name}: ${String(e).slice(0, 200)}`); }
       }
     }
