@@ -477,3 +477,16 @@ def test_rates_file_quote_with_wastage_transport_gst(tmp_path, monkeypatch):
     assert q["rate"] == 120 and q["order_area_sqft"] == 660 and q["material"] == 79200
     assert q["total"] == round((79200 + 600 * 5) * 1.18) and q["gst_included"]
     assert "10% wastage" in q["note"] and "GST 18%" in q["note"]
+
+
+def test_status_report_never_crashes():
+    from status import build_report
+    db = setup_db()
+    db.auth_users = lambda: [{"id": "sp1", "email": "rahul@urbanclay.in", "last_sign_in_at": None},
+                             {"id": "x", "email": "new@urbanclay.in"}]
+    db.list_objects = lambda bucket, prefix="": []
+    db.insert("interactions", {"salesperson_id": "sp1", "kind": "call", "status": "failed", "error": "No speech",
+                               "occurred_at": datetime.now(IST).isoformat()})
+    text = build_report(db)
+    assert "rahul@urbanclay.in: linked as sales" in text and "new@urbanclay.in: NOT linked" in text
+    assert "call / failed: 1" in text and "FAILED call: No speech" in text

@@ -14,10 +14,22 @@ class Supabase:
     def __init__(self, url: str | None = None, key: str | None = None, session: requests.Session | None = None):
         self.url = (url or config.SUPABASE_URL).rstrip("/")
         self.key = key or config.SUPABASE_SERVICE_KEY
-        self.http = session or requests.Session()
+        self.http = session or self._session()
         self.http.headers.update({"apikey": self.key})
         if not self.key.startswith("sb_"):  # legacy service_role JWT also needs the Bearer header
             self.http.headers["Authorization"] = f"Bearer {self.key}"
+
+    @staticmethod
+    def _session() -> requests.Session:
+        """Retries short network drops (Wi-Fi blips, a Mac waking from sleep) instead of failing."""
+        from requests.adapters import HTTPAdapter
+        from urllib3.util.retry import Retry
+        retry = Retry(total=4, connect=4, read=2, status=3, backoff_factor=1.5,
+                      status_forcelist=(502, 503, 504),
+                      allowed_methods=frozenset({"GET", "HEAD", "PATCH", "DELETE"}))
+        s = requests.Session()
+        s.mount("https://", HTTPAdapter(max_retries=retry))
+        return s
 
     # ---------- database ----------
     def select(self, table: str, params: dict[str, str] | None = None, limit: int | None = None,
@@ -63,6 +75,19 @@ class Supabase:
     def delete(self, table: str, filters: dict[str, str]) -> None:
         r = self.http.delete(f"{self.url}/rest/v1/{table}", params=filters, timeout=60)
         r.raise_for_status()
+
+    def auth_users(self) -> list[dict]:
+        """Login accounts (needs the secret key)."""
+        r = self.http.get(f"{self.url}/auth/v1/admin/users", params={"per_page": 200}, timeout=60)
+        r.raise_for_status()
+        data = r.json()
+        return data.get("users", data) if isinstance(data, dict) else data
+
+    def list_objects(self, bucket: str, prefix: str = "") -> list[dict]:
+        r = self.http.post(f"{self.url}/storage/v1/object/list/{bucket}",
+                           json={"prefix": prefix, "limit": 1000}, timeout=60)
+        r.raise_for_status()
+        return r.json()
 
     # ---------- storage ----------
     def download(self, bucket: str, path: str) -> bytes:

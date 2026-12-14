@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+
+import requests
 import sys
 import time
 from datetime import datetime
@@ -11,6 +13,7 @@ from alerts import check_promise_alerts, check_reply_alerts
 from backup import run_backup
 from llm import LLM
 from pipeline import apply_confirmed, cleanup_old_audio, process_interaction, purge_blocked
+from status import write_report
 from supa import Supabase
 from stt import transcribe
 
@@ -72,6 +75,7 @@ def main() -> None:
 
     started_code = code_fingerprint()
     last_alert_check = 0.0
+    last_status = 0.0
     last_backup_day = None
     while True:
         jobs: list = []
@@ -101,12 +105,21 @@ def main() -> None:
                 check_promise_alerts(db, now)
                 last_alert_check = time.time()
 
+            if time.time() - last_status > 300:
+                try:
+                    write_report(db)
+                except Exception:
+                    log.warning("Could not write status.txt")
+                last_status = time.time()
+
             if now.hour >= config.BACKUP_HOUR and last_backup_day != now.date():
                 log.info("Backup saved to %s", run_backup(db, now))
                 log.info("Removed %d old recordings", cleanup_old_audio(now.date()))
                 last_backup_day = now.date()
         except KeyboardInterrupt:
             raise
+        except requests.exceptions.ConnectionError as e:
+            log.warning("No connection to the database right now (%s); retrying", e.__class__.__name__)
         except Exception:
             log.exception("Loop error; retrying shortly")
         if code_fingerprint() != started_code:
