@@ -602,6 +602,17 @@ private fun ClientBrief(brief: JSONObject, phone: String) {
         (0 until toAsk.length()).forEach { Text("• ${toAsk.getString(it)}", fontSize = 13.sp, color = Ink, lineHeight = 18.sp) }
     }
     val pr = brief.obj("products")
+    val plan = pr.optJSONArray("plan")
+    if (plan != null && plan.length() > 0) Section("Product plan · where what goes") {
+        (0 until plan.length()).map { plan.getJSONObject(it) }.forEach { p ->
+            Column(Modifier.fillMaxWidth().background(Ground, RoundedCornerShape(12.dp)).padding(10.dp)) {
+                Text(p.str("place").replaceFirstChar { it.uppercase() }, fontSize = 12.sp, color = ClayDark, fontWeight = FontWeight.SemiBold)
+                Text(p.str("product") + (p.str("finish").takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                if (p.str("why").isNotBlank()) Text(p.str("why"), fontSize = 13.sp, color = Quiet, lineHeight = 18.sp)
+            }
+        }
+    }
     if (pr.str("recommended").isNotBlank() || (pr.optJSONArray("interested")?.length() ?: 0) > 0) Section("Products") {
         val interested = pr.optJSONArray("interested")
         if (interested != null && interested.length() > 0)

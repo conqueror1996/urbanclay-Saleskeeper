@@ -136,21 +136,57 @@ function seriesFromProducts(rows: Product[], fallback: Static["series"]): Static
 
 function words(t: string): string { return " " + (t || "").toLowerCase().replace(/[^a-z0-9\u0900-\u097f]+/g, " ") + " "; }
 
-/** The products a conversation is about: keyword and name matches, best first. */
-function pickProducts(rows: Product[], text: string, profile: any, max = 4): Product[] {
-  const hay = words(text + " " + JSON.stringify(profile?.product_match || "") + " " + JSON.stringify(profile?.design_intent || "") +
-    " " + JSON.stringify(profile?.project || ""));
+/** One row of public.application_guide: a place clients talk about and what to use there. */
+type Guide = { place: string; keywords: string | null; use_products: string | null; avoid_products: string | null;
+  note: string | null; active?: boolean };
+
+function hayOf(text: string, profile: any): string {
+  return words(text + " " + JSON.stringify(profile?.product_match || "") + " " + JSON.stringify(profile?.design_intent || "") +
+    " " + JSON.stringify(profile?.project || "") + " " + JSON.stringify(profile?.brief?.products?.plan || ""));
+}
+const hits = (hay: string, list: string | null | undefined, sep = ",") =>
+  (list || "").split(sep).map((k) => words(k).trim()).filter((kw) => kw.length > 2 && hay.includes(" " + kw + " "));
+
+/** Places (front elevation, bathroom, round column...) this conversation is about. */
+function matchGuides(guides: Guide[], text: string, profile: any): Guide[] {
+  const hay = hayOf(text, profile);
+  // "12 floor ki building", "G+7", "15 storey": a tall building, not a floor tile
+  const tall = /\b([4-9]|[1-9]\d)\s*(floor|floors|storey|storeys|story|manzil|mala)\b|\bg\s*\d{1,2}\b/.test(hay);
+  return (guides || []).filter((g) => g.active !== false)
+    .map((g) => {
+      let n = hits(hay, g.keywords).length + (hay.includes(" " + words(g.place).trim() + " ") ? 3 : 0);
+      if (tall && /high-rise/i.test(g.place)) n += 4;
+      if (tall && /indoor floor/i.test(g.place)) n -= 2;
+      return { g, n };
+    })
+    .filter((x) => x.n > 0).sort((a, b) => b.n - a.n).slice(0, 4).map((x) => x.g);
+}
+
+/** The products a conversation is about: product names, colour/finish names, nicknames, and the places discussed. */
+function pickProducts(rows: Product[], text: string, profile: any, max = 4, guides: Guide[] = []): Product[] {
+  const hay = hayOf(text, profile);
+  const placeBoost = new Map<string, number>();
+  matchGuides(guides, text, profile).forEach((g, rank) => {
+    for (const p of (g.use_products || "").split(",")) {
+      const k = p.trim().toLowerCase();
+      if (k) placeBoost.set(k, (placeBoost.get(k) || 0) + (rank === 0 ? 6 : 2));   // the main place counts most
+    }
+  });
   const scored = rows.filter((r) => r.active !== false).map((r) => {
-    let score = 0;
+    let score = placeBoost.get(r.series.toLowerCase()) || 0;
     const name = words(r.series).trim();
     if (name && hay.includes(" " + name + " ")) score += 10;
-    for (const k of (r.keywords || "").split(",")) {
-      const kw = words(k).trim();
-      if (kw && hay.includes(" " + kw + " ")) score += kw.includes(" ") ? 3 : 2;
-    }
+    for (const kw of hits(hay, r.keywords)) score += kw.includes(" ") ? 3 : 2;
+    // colour / finish names, e.g. "Heritage Red", "Woodbark", "Clay Amber"
+    const finishes = (r.finishes || "").replace(/[;:]/g, ",").replace(/([a-z])([A-Z])/g, "$1 $2");
+    for (const f of hits(hay, finishes)) if (f.split(" ").length >= 1 && f.length > 4) score += 6;
     return { r, score };
   }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score);
   return scored.slice(0, max).map((x) => x.r);
+}
+
+function guideLine(g: Guide): string {
+  return `- ${g.place}: use ${g.use_products || "none of our products"}` + (g.avoid_products ? `; NOT ${g.avoid_products}` : "") + ".";
 }
 
 function priceText(r: Product): string {
@@ -178,10 +214,13 @@ function productDetail(r: Product): string {
 }
 
 /** Catalogue text for the AI: every product in one line, full detail for the ones this conversation is about. */
-function knowledgeText(st: Static, rows: Product[], text: string, profile: any, companyFacts = ""): string {
+function knowledgeText(st: Static, rows: Product[], text: string, profile: any, companyFacts = "",
+  guides: Guide[] = []): string {
   if (!rows?.length) return st.catalog_text;
   const active = rows.filter((r) => r.active !== false);
-  const picked = pickProducts(active, text, profile);
+  const picked = pickProducts(active, text, profile, 4, guides);
+  const places = matchGuides(guides, text, profile);
+  const others = (guides || []).filter((g) => g.active !== false && !places.includes(g));
   const rules = st.catalog_text.includes("Selection rules:") ? st.catalog_text.slice(st.catalog_text.indexOf("Selection rules:")) : "";
   return [
     "Company: UrbanClay (claytile.in). Clay Series product catalogue (every product, one line each):",
@@ -190,6 +229,9 @@ function knowledgeText(st: Static, rows: Product[], text: string, profile: any, 
       "(size, thickness, weight, pieces per sq ft, absorption, where to use, installation, colours, price unit) exactly from " +
       "these facts. If a fact says 'not known', say you will confirm. Never invent specifications.\n" +
       picked.map(productDetail).join("\n\n") : "",
+    places.length ? "\nWHERE TO USE WHAT for the places in this conversation (follow this when matching products to places):\n" +
+      places.map((g) => guideLine(g) + (g.note ? " " + g.note : "")).join("\n") : "",
+    others.length ? "\nWhere to use what, other places:\n" + others.map(guideLine).join("\n") : "",
     companyFacts ? "\n" + companyFacts : "",
     "\n" + rules,
   ].filter(Boolean).join("\n");
@@ -222,6 +264,8 @@ function normalizeCard(raw: any, st: Static, currentStage = "Enquiry", rates: Re
   card.questions = card.questions.filter((q: any) => q && typeof q === "object" && q.q)
     .map((q: any) => ({ q: String(q.q).trim(), answered: asBool(q.answered) === true, answer: typeof q.answer === "string" ? q.answer.trim() : "" }));
   card.products_interested = card.products_interested.filter((x: any) => typeof x === "string" && x.trim()).slice(0, 5);
+  card.product_plan = card.product_plan.filter((p: any) => p && typeof p === "object" && p.place && p.product)
+    .map((p: any) => ({ place: String(p.place).trim(), product: String(p.product).trim(), finish: p.finish || "", why: p.why || "" })).slice(0, 6);
   card.objections = card.objections.filter((o: any) => o && typeof o === "object" && o.detail);
   card.ask_next_call = card.ask_next_call.filter((a: any) => typeof a === "string" && a.trim()).slice(0, 6);
   card.next_step.due = dateOrNull(card.next_step.due);
@@ -308,7 +352,13 @@ function buildBrief(old: any, card: any, profile: any, nowIso: string, source: s
   b.asked = b.asked.slice(-25);
   const pm = card.product_match || {};
   const interested = new Set<string>([...(b.products.interested || []), ...(card.products_interested || [])]);
+  const plan: any[] = [...(old?.products?.plan || [])];
+  for (const p of card.product_plan || []) {
+    const i = plan.findIndex((x) => sameQuestion(x.place, p.place));
+    if (i >= 0) plan[i] = { ...plan[i], ...p }; else plan.push(p);
+  }
   b.products = {
+    plan: plan.slice(-8),
     interested: [...interested].slice(-6),
     recommended: pm.series || b.products.recommended || "",
     finish: pm.finish || b.products.finish || "",
@@ -398,7 +448,12 @@ function buildCardPrompt(st: Static, transcript: string, kind: string, client: a
     "- questions: list EVERY question the client asked (product, price, size, delivery, installation, samples...), " +
     "say whether we answered it in this conversation, and always give the correct answer from the product facts so " +
     "the salesperson can reply. If the facts do not cover it, leave answer empty.\n" +
-    "- products_interested: catalogue products the client mentioned or asked about; product_match: the best fit.\n" +
+    "- products_interested: catalogue products the client mentioned or asked about, recognised from product names, " +
+    "colour/finish names (e.g. Heritage Red, Woodbark, Clay Amber) or nicknames (eent wali tile, kaul, jaali).\n" +
+    "- product_plan: one line per place in the project (front elevation, round column, staircase wall, floor...), " +
+    "with the right product for THAT place from the where-to-use-what guide, and why. product_match: the main product.\n" +
+    "- If the client wants a product for a place where it does not belong (e.g. brick wall tiles on a floor, " +
+    "jali as a load-bearing wall), say so politely and suggest the right product.\n" +
     "- next_best_action.say_this must first answer the client's open questions, then move the deal forward.\n" +
     "- Use the full product details: match the product to the surface, weight limits, exposure and look; " +
     "if the client asked a technical question (size, thickness, pieces, installation, where it can be used), put the " +
@@ -475,7 +530,7 @@ function noteText(c: any): string {
 }
 
 // ---------------------------------------------------------------- catalogue and playbook
-const st: Static = {"card_schema": {"client": {"name": "", "role": "homeowner|architect|builder|contractor|commercial|unknown", "company": "", "city": "", "source": ""}, "project": {"building_type": "", "surfaces": ["facade|columns|interior wall|floor|roof|ceiling|jali screen"], "project_stage": ""}, "site": {"area_sqft": "number or null", "wall_condition": "", "curves": "", "column_size": "", "exposure": ""}, "design_intent": {"look": "client's own words", "references": "", "colours_liked": "", "colours_disliked": ""}, "commercial": {"budget": "", "timeline": "", "decision_maker": "true|false|null", "competitors": "", "price_sensitivity": "low|medium|high|unknown"}, "questions": [{"q": "each question the client asked, in English, one line", "answered": "true|false: did we answer it in this conversation", "answer": "the correct answer from the product facts and client file, 1-2 lines, even if we did not answer it yet; empty if unknown"}], "objections": [{"type": "price|durability|maintenance|delivery|installation|other", "detail": "", "response": ""}], "promises": [{"by": "us|client", "what": "", "due": "YYYY-MM-DD or null"}], "product_match": {"category": "", "series": "", "finish": "", "reason": "", "alternative": ""}, "products_interested": ["product series the client mentioned, asked about or showed interest in (catalogue names)"], "next_step": {"action": "", "owner": "us|client", "due": "YYYY-MM-DD or null"}, "next_decision": {"what": "", "by_when": "YYYY-MM-DD or null"}, "seriousness": {"heat": "hot|warm|cold", "score": "0-100", "reasons": [""], "changes_since_last": ""}, "suggested_stage": "one of the stages", "summary": "3-4 short lines in English", "client_wants": "one line in plain English: what the client wants to build or buy, and why", "ask_next_call": ["facts still missing or questions to ask next time"], "next_best_action": {"action": "the ONE move that gets this deal closest to an order", "channel": "call|whatsapp|visit|email", "when": "YYYY-MM-DD", "say_this": "2-3 sentences the salesperson can say or send, in the client's own language style", "why": "one line: why this move, now"}, "close_plan": ["remaining steps to the order, in order, max 5"], "deal_risks": ["what could lose this deal"], "win_probability": "0-100"}, "catalog_text": "Company: UrbanClay (claytile.in)\nClay Series catalogue:\n- Brick wall tiles: Interior and exterior wall cladding\n    * Precision Press Smooth, absorption 10-11%: finishes Red Slit Smooth, Deep Umber, Deep Red, Brown Clay, Sandstone Taupe\n    * Precision Press Textured: finishes Sandblast Face, Sandstone Cream, Textured Sandblast Red, Woodbark, Woodbark Texture Linear\n    * Handmade Single Tone, absorption 11-12%: finishes Light Grey, Teracotta Basic Red, Classic Rustic Red, Stock Buff, Orangish Red\n    * Handmade Wild Colors, absorption 10-12%: finishes Charcoal Blend, Dark Intense, Smoked Terracotta, Limestone Blend, Artisan Clay, Weathered Limestone, Burnt Sand Red, Davy Burgundy, OrangeRed, Soho Burnished, KilnShade\n    * Wirecut KilnEdge: finishes HeritageRed, SoftTone, Mineral Bloom, Suspicious Red, Brown Drag Face, Golden Yellow, Smoke Gray, RedCrown, Beige\n    * Handmade Linear, absorption 11-12%: finishes Raw Depth Linear, Antique Beige Linear, Naked Burnt Linear, Sun Burnt Linear, Sahara Linear\n- Flexible brick tiles: Curved walls, round columns, renovation over existing tile, high-rise (light weight) (3 mm thick, 6-8 kg per m2, bends around columns down to 30 cm radius, fixed with C2TE adhesive)\n    * Flexible Brick Tile: finishes MultiYellow, Classic DualTone, Crimson Yellow, Classic MultiTone, GrayStone, DualGray, ClassicRed, TeracottaRed\n- Exposed bricks: Load-bearing and exposed masonry (35-55 kg per m2, kiln-fired, at least 15 MPa)\n    * Elevation Bricks, absorption 10-12%: finishes HP-10 Structural, AirBrick II Ventilated, AirBrick Ventilated, Signature Extruded Classic\n- Custom collection: Feature walls and special shapes\n    * Capsule Brick, absorption 8-10%: finishes Capsule Brick, Arc Brick\n- Terracotta jali: Ventilation screens, privacy, boundary walls, courtyards, staircases, parking (Website claims 4-7 C cooling)\n    * Clay Breeze Blocks, absorption 14-15%: finishes Clay Amber, Clay Edan, Clay Star, Orco Clay, Clay Sapphire, Axis Grid, Floral\n- Terracotta facade panels: High-rise and commercial ventilated rainscreen facades, LEED and IGBC projects\n    * Facade Panel, absorption 4-5%: finishes Brown, Light Red, Dark Red\n- Ceiling tiles: Ceilings and decorative cladding\n    * Designer Clay Ceiling, absorption 13-14%: finishes Rope, HoneyComb, Diamond, Woven, Ornate, Floral, Flower, Intricate, Plain, KalpVriksh\n- Roof tiles: Roofing and exterior cladding\n    * Mangalore Pressed, absorption 13-14%: finishes Mangalore Roof Tile, Mangalore Roof Tile (Penta), Clay Roofing Tile\n- Floor tiles: Indoor and outdoor floors\n    * Pressed Floor Tile, absorption 12-13%: finishes Teracotta, Yellow Clay, Beige Clay, Brown Clay\n    * Hexagonal Clay Floor Tile: finishes Yellow Clay Hexagon, Clay Hexagonal Red, Brown Clay Hexagonal\nSelection rules:\n- Curved walls or round columns -> Flexible brick tiles.\n- Weight matters (high-rise, old building, over existing tiles) -> Flexible brick tiles, not wirecut.\n- Load-bearing wall -> Exposed bricks (Elevation Bricks).\n- Modern, industrial, sharp-edged look or tight budget -> Wirecut KilnEdge or Precision Press.\n- Rustic, luxury villa, resort, heritage, cafe feel -> Handmade series (natural variation).\n- Tall commercial facade, LEED or IGBC project -> Terracotta facade panels.\n- Privacy plus airflow, boundary wall, staircase, parking -> Terracotta jali.\n- Wet areas and heavy rain exposure -> lower water absorption first.\n- All systems are A1 fire rated.\n- With architects talk absorption, dead load, fire rating, detailing; with homeowners talk look, cost and upkeep.", "playbook_text": "UrbanClay sales playbook (how we win at each stage):\n- Enquiry: goal: Learn the project (surface, area, city, timeline, budget, who decides) in the first call. | winning move: Ask for wall photos or the elevation drawing on WhatsApp the same day; offer free samples. | follow up: Same day on WhatsApp, call next day if no reply.\n- Product selection: goal: Narrow to one product and two finishes. | winning move: Send 3 project photos of the recommended product in a similar building; offer samples of the two finishes. | follow up: Within 24 hours.\n- Rates: goal: Share the rate with the area so the client sees a real number, not a per-sq-ft price alone. | winning move: Give a rough total (area x rate) and compare life cost with paint or stone; push for samples. | follow up: Within 24 hours.\n- Samples: goal: Get samples into the client's hands and a finish chosen. | winning move: Free samples arrive in about 48 hours; call 2 days after delivery and ask which finish they liked and when they need it on site. | follow up: 2 days after delivery.\n- Site visit: goal: Confirm area, wall condition and installation needs; meet the decision-maker. | winning move: Book a date and time with the decision-maker present; measure and photograph the wall. | follow up: Send the quote within 24 hours of the visit.\n- Quote: goal: Get the quote accepted. | winning move: Send the formal quote the same day, walk the client through it on a call, and ask what would stop them from ordering this week. | follow up: Call 24 hours after sending; again at 3 days.\n- Negotiation: goal: Close without giving away margin. | winning move: Trade, don't discount - offer a better finish, faster delivery or a site visit instead. Any discount needs manager approval. | follow up: Within 24 hours; escalate to the manager if a discount is asked.\n- Terms and conditions: goal: Get the advance payment and a delivery date. | winning move: Send T&C and advance payment details; confirm delivery date and site contact. | follow up: Daily until the advance is received.\nAnswers to common objections (use only these facts):\n- price: Compare total life cost, not price per sq ft. Clay lasts 30 to 50+ years with little upkeep, while exterior paint needs repainting every few years.\n- stone: Clay cladding is lighter than natural stone and needs less structural support; flexible tiles weigh only 6-8 kg per m2.\n- durability: Kiln-fired clay is A1 fire rated; wirecut bricks are rated for 50+ years with low maintenance.\n- installation: Flexible tiles fix with standard C2TE tile adhesive over plaster, so any good tile mason can install them.\n- delay: Offer free samples now so the decision is ready when the site is.", "stages": ["Enquiry", "Product selection", "Rates", "Samples", "Site visit", "Quote", "Negotiation", "Terms and conditions", "Won", "Lost"], "series": [{"name": "Precision Press Smooth", "category": "Brick wall tiles", "website_range": [110, 130], "rate_per_sqft": null}, {"name": "Precision Press Textured", "category": "Brick wall tiles", "website_range": [140, 160], "rate_per_sqft": null}, {"name": "Handmade Single Tone", "category": "Brick wall tiles", "website_range": [175, 290], "rate_per_sqft": null}, {"name": "Handmade Wild Colors", "category": "Brick wall tiles", "website_range": [180, 230], "rate_per_sqft": null}, {"name": "Wirecut KilnEdge", "category": "Brick wall tiles", "website_range": [150, 195], "rate_per_sqft": null}, {"name": "Handmade Linear", "category": "Brick wall tiles", "website_range": null, "rate_per_sqft": null}, {"name": "Flexible Brick Tile", "category": "Flexible brick tiles", "website_range": [85, 150], "rate_per_sqft": null}, {"name": "Elevation Bricks", "category": "Exposed bricks", "website_range": [22, 29], "rate_per_sqft": null}, {"name": "Capsule Brick", "category": "Custom collection", "website_range": [28, 35], "rate_per_sqft": null}, {"name": "Clay Breeze Blocks", "category": "Terracotta jali", "website_range": [40, 90], "rate_per_sqft": null}, {"name": "Facade Panel", "category": "Terracotta facade panels", "website_range": [350, 800], "rate_per_sqft": null}, {"name": "Designer Clay Ceiling", "category": "Ceiling tiles", "website_range": [28, 35], "rate_per_sqft": null}, {"name": "Mangalore Pressed", "category": "Roof tiles", "website_range": [45, 50], "rate_per_sqft": null}, {"name": "Pressed Floor Tile", "category": "Floor tiles", "website_range": [70, 80], "rate_per_sqft": null}, {"name": "Hexagonal Clay Floor Tile", "category": "Floor tiles", "website_range": [50, 70], "rate_per_sqft": null}]};
+const st: Static = {"card_schema": {"client": {"name": "", "role": "homeowner|architect|builder|contractor|commercial|unknown", "company": "", "city": "", "source": ""}, "project": {"building_type": "", "surfaces": ["facade|columns|interior wall|floor|roof|ceiling|jali screen"], "project_stage": ""}, "site": {"area_sqft": "number or null", "wall_condition": "", "curves": "", "column_size": "", "exposure": ""}, "design_intent": {"look": "client's own words", "references": "", "colours_liked": "", "colours_disliked": ""}, "commercial": {"budget": "", "timeline": "", "decision_maker": "true|false|null", "competitors": "", "price_sensitivity": "low|medium|high|unknown"}, "questions": [{"q": "each question the client asked, in English, one line", "answered": "true|false: did we answer it in this conversation", "answer": "the correct answer from the product facts and client file, 1-2 lines, even if we did not answer it yet; empty if unknown"}], "objections": [{"type": "price|durability|maintenance|delivery|installation|other", "detail": "", "response": ""}], "promises": [{"by": "us|client", "what": "", "due": "YYYY-MM-DD or null"}], "product_match": {"category": "", "series": "", "finish": "", "reason": "", "alternative": ""}, "products_interested": ["product series the client mentioned, asked about or showed interest in (catalogue names)"], "product_plan": [{"place": "where in the project (e.g. front elevation, round column)", "product": "catalogue series for that place", "finish": "", "why": "one line"}], "next_step": {"action": "", "owner": "us|client", "due": "YYYY-MM-DD or null"}, "next_decision": {"what": "", "by_when": "YYYY-MM-DD or null"}, "seriousness": {"heat": "hot|warm|cold", "score": "0-100", "reasons": [""], "changes_since_last": ""}, "suggested_stage": "one of the stages", "summary": "3-4 short lines in English", "client_wants": "one line in plain English: what the client wants to build or buy, and why", "ask_next_call": ["facts still missing or questions to ask next time"], "next_best_action": {"action": "the ONE move that gets this deal closest to an order", "channel": "call|whatsapp|visit|email", "when": "YYYY-MM-DD", "say_this": "2-3 sentences the salesperson can say or send, in the client's own language style", "why": "one line: why this move, now"}, "close_plan": ["remaining steps to the order, in order, max 5"], "deal_risks": ["what could lose this deal"], "win_probability": "0-100"}, "catalog_text": "Company: UrbanClay (claytile.in)\nClay Series catalogue:\n- Brick wall tiles: Interior and exterior wall cladding\n    * Precision Press Smooth, absorption 10-11%: finishes Red Slit Smooth, Deep Umber, Deep Red, Brown Clay, Sandstone Taupe\n    * Precision Press Textured: finishes Sandblast Face, Sandstone Cream, Textured Sandblast Red, Woodbark, Woodbark Texture Linear\n    * Handmade Single Tone, absorption 11-12%: finishes Light Grey, Teracotta Basic Red, Classic Rustic Red, Stock Buff, Orangish Red\n    * Handmade Wild Colors, absorption 10-12%: finishes Charcoal Blend, Dark Intense, Smoked Terracotta, Limestone Blend, Artisan Clay, Weathered Limestone, Burnt Sand Red, Davy Burgundy, OrangeRed, Soho Burnished, KilnShade\n    * Wirecut KilnEdge: finishes HeritageRed, SoftTone, Mineral Bloom, Suspicious Red, Brown Drag Face, Golden Yellow, Smoke Gray, RedCrown, Beige\n    * Handmade Linear, absorption 11-12%: finishes Raw Depth Linear, Antique Beige Linear, Naked Burnt Linear, Sun Burnt Linear, Sahara Linear\n- Flexible brick tiles: Curved walls, round columns, renovation over existing tile, high-rise (light weight) (3 mm thick, 6-8 kg per m2, bends around columns down to 30 cm radius, fixed with C2TE adhesive)\n    * Flexible Brick Tile: finishes MultiYellow, Classic DualTone, Crimson Yellow, Classic MultiTone, GrayStone, DualGray, ClassicRed, TeracottaRed\n- Exposed bricks: Load-bearing and exposed masonry (35-55 kg per m2, kiln-fired, at least 15 MPa)\n    * Elevation Bricks, absorption 10-12%: finishes HP-10 Structural, AirBrick II Ventilated, AirBrick Ventilated, Signature Extruded Classic\n- Custom collection: Feature walls and special shapes\n    * Capsule Brick, absorption 8-10%: finishes Capsule Brick, Arc Brick\n- Terracotta jali: Ventilation screens, privacy, boundary walls, courtyards, staircases, parking (Website claims 4-7 C cooling)\n    * Clay Breeze Blocks, absorption 14-15%: finishes Clay Amber, Clay Edan, Clay Star, Orco Clay, Clay Sapphire, Axis Grid, Floral\n- Terracotta facade panels: High-rise and commercial ventilated rainscreen facades, LEED and IGBC projects\n    * Facade Panel, absorption 4-5%: finishes Brown, Light Red, Dark Red\n- Ceiling tiles: Ceilings and decorative cladding\n    * Designer Clay Ceiling, absorption 13-14%: finishes Rope, HoneyComb, Diamond, Woven, Ornate, Floral, Flower, Intricate, Plain, KalpVriksh\n- Roof tiles: Roofing and exterior cladding\n    * Mangalore Pressed, absorption 13-14%: finishes Mangalore Roof Tile, Mangalore Roof Tile (Penta), Clay Roofing Tile\n- Floor tiles: Indoor and outdoor floors\n    * Pressed Floor Tile, absorption 12-13%: finishes Teracotta, Yellow Clay, Beige Clay, Brown Clay\n    * Hexagonal Clay Floor Tile: finishes Yellow Clay Hexagon, Clay Hexagonal Red, Brown Clay Hexagonal\nSelection rules:\n- Curved walls or round columns -> Flexible brick tiles.\n- Weight matters (high-rise, old building, over existing tiles) -> Flexible brick tiles, not wirecut.\n- Load-bearing wall -> Exposed bricks (Elevation Bricks).\n- Modern, industrial, sharp-edged look or tight budget -> Wirecut KilnEdge or Precision Press.\n- Rustic, luxury villa, resort, heritage, cafe feel -> Handmade series (natural variation).\n- Tall commercial facade, LEED or IGBC project -> Terracotta facade panels.\n- Privacy plus airflow, boundary wall, staircase, parking -> Terracotta jali.\n- Wet areas and heavy rain exposure -> lower water absorption first.\n- All systems are A1 fire rated.\n- With architects talk absorption, dead load, fire rating, detailing; with homeowners talk look, cost and upkeep.", "playbook_text": "UrbanClay sales playbook (how we win at each stage):\n- Enquiry: goal: Learn the project (surface, area, city, timeline, budget, who decides) in the first call. | winning move: Ask for wall photos or the elevation drawing on WhatsApp the same day; offer free samples. | follow up: Same day on WhatsApp, call next day if no reply.\n- Product selection: goal: Narrow to one product and two finishes. | winning move: Send 3 project photos of the recommended product in a similar building; offer samples of the two finishes. | follow up: Within 24 hours.\n- Rates: goal: Share the rate with the area so the client sees a real number, not a per-sq-ft price alone. | winning move: Give a rough total (area x rate) and compare life cost with paint or stone; push for samples. | follow up: Within 24 hours.\n- Samples: goal: Get samples into the client's hands and a finish chosen. | winning move: Free samples arrive in about 48 hours; call 2 days after delivery and ask which finish they liked and when they need it on site. | follow up: 2 days after delivery.\n- Site visit: goal: Confirm area, wall condition and installation needs; meet the decision-maker. | winning move: Book a date and time with the decision-maker present; measure and photograph the wall. | follow up: Send the quote within 24 hours of the visit.\n- Quote: goal: Get the quote accepted. | winning move: Send the formal quote the same day, walk the client through it on a call, and ask what would stop them from ordering this week. | follow up: Call 24 hours after sending; again at 3 days.\n- Negotiation: goal: Close without giving away margin. | winning move: Trade, don't discount - offer a better finish, faster delivery or a site visit instead. Any discount needs manager approval. | follow up: Within 24 hours; escalate to the manager if a discount is asked.\n- Terms and conditions: goal: Get the advance payment and a delivery date. | winning move: Send T&C and advance payment details; confirm delivery date and site contact. | follow up: Daily until the advance is received.\nAnswers to common objections (use only these facts):\n- price: Compare total life cost, not price per sq ft. Clay lasts 30 to 50+ years with little upkeep, while exterior paint needs repainting every few years.\n- stone: Clay cladding is lighter than natural stone and needs less structural support; flexible tiles weigh only 6-8 kg per m2.\n- durability: Kiln-fired clay is A1 fire rated; wirecut bricks are rated for 50+ years with low maintenance.\n- installation: Flexible tiles fix with standard C2TE tile adhesive over plaster, so any good tile mason can install them.\n- delay: Offer free samples now so the decision is ready when the site is.", "stages": ["Enquiry", "Product selection", "Rates", "Samples", "Site visit", "Quote", "Negotiation", "Terms and conditions", "Won", "Lost"], "series": [{"name": "Precision Press Smooth", "category": "Brick wall tiles", "website_range": [110, 130], "rate_per_sqft": null}, {"name": "Precision Press Textured", "category": "Brick wall tiles", "website_range": [140, 160], "rate_per_sqft": null}, {"name": "Handmade Single Tone", "category": "Brick wall tiles", "website_range": [175, 290], "rate_per_sqft": null}, {"name": "Handmade Wild Colors", "category": "Brick wall tiles", "website_range": [180, 230], "rate_per_sqft": null}, {"name": "Wirecut KilnEdge", "category": "Brick wall tiles", "website_range": [150, 195], "rate_per_sqft": null}, {"name": "Handmade Linear", "category": "Brick wall tiles", "website_range": null, "rate_per_sqft": null}, {"name": "Flexible Brick Tile", "category": "Flexible brick tiles", "website_range": [85, 150], "rate_per_sqft": null}, {"name": "Elevation Bricks", "category": "Exposed bricks", "website_range": [22, 29], "rate_per_sqft": null}, {"name": "Capsule Brick", "category": "Custom collection", "website_range": [28, 35], "rate_per_sqft": null}, {"name": "Clay Breeze Blocks", "category": "Terracotta jali", "website_range": [40, 90], "rate_per_sqft": null}, {"name": "Facade Panel", "category": "Terracotta facade panels", "website_range": [350, 800], "rate_per_sqft": null}, {"name": "Designer Clay Ceiling", "category": "Ceiling tiles", "website_range": [28, 35], "rate_per_sqft": null}, {"name": "Mangalore Pressed", "category": "Roof tiles", "website_range": [45, 50], "rate_per_sqft": null}, {"name": "Pressed Floor Tile", "category": "Floor tiles", "website_range": [70, 80], "rate_per_sqft": null}, {"name": "Hexagonal Clay Floor Tile", "category": "Floor tiles", "website_range": [50, 70], "rate_per_sqft": null}]};
 const env = (k: string, d = "") => Deno.env.get(k) ?? d;
 const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY") || env("SUPABASE_SECRET_KEY"),
   { auth: { persistSession: false } });
@@ -562,16 +617,19 @@ async function rates(): Promise<Record<string, number>> {
 }
 
 // Product knowledge (public.product_knowledge), re-read at most once a minute so edits show up quickly.
-let kbCache: { at: number; rows: Product[]; facts: string } | null = null;
-async function knowledge(): Promise<{ rows: Product[]; facts: string }> {
+let kbCache: { at: number; rows: Product[]; facts: string; guides: Guide[] } | null = null;
+async function knowledge(): Promise<{ rows: Product[]; facts: string; guides: Guide[] }> {
   if (kbCache && Date.now() - kbCache.at < 60_000) return kbCache;
   try {
     const rows = await q<Product[]>(db.from("product_knowledge").select("*").eq("active", true).order("category"));
     const f = await q<any[]>(db.from("settings").select("value").eq("key", "company_facts"));
-    kbCache = { at: Date.now(), rows: rows || [], facts: f[0]?.value || "" };
+    let guides: Guide[] = [];
+    try { guides = await q<Guide[]>(db.from("application_guide").select("*").eq("active", true)); }
+    catch (e) { console.warn("Application guide not available", e); }
+    kbCache = { at: Date.now(), rows: rows || [], facts: f[0]?.value || "", guides };
   } catch (e) {
     console.warn("Product knowledge not available, using built-in catalogue", e);
-    kbCache = { at: Date.now(), rows: [], facts: "" };
+    kbCache = { at: Date.now(), rows: [], facts: "", guides: [] };
   }
   return kbCache;
 }
@@ -601,7 +659,7 @@ async function analyse(it: any, client: any, text: string, kind: string) {
   const promises = await q<any[]>(db.from("promises").select("*").eq("client_id", client.id).eq("done", false));
   const kb = await knowledge();
   const stRun: Static = { ...st, series: seriesFromProducts(kb.rows, st.series) };
-  const catalog = knowledgeText(st, kb.rows, text, req?.profile, kb.facts);
+  const catalog = knowledgeText(st, kb.rows, text, req?.profile, kb.facts, kb.guides);
   const [system, user] = buildCardPrompt(stRun, text, kind, client, req, history, promises, todayIst(), weekdayIst(), catalog);
   const card = normalizeCard(await chatJson(system, user, CARD_MODELS), stRun, client.stage || "Enquiry", await rates());
   const nba = card.next_best_action;
@@ -768,7 +826,7 @@ async function replyAlerts() {
       const promises = await q<any[]>(db.from("promises").select("*").eq("client_id", clientId).eq("done", false));
       let out: any = {};
       const kb = await knowledge();
-      const catalog = knowledgeText(st, kb.rows, texts.join("\n"), req?.profile, kb.facts);
+      const catalog = knowledgeText(st, kb.rows, texts.join("\n"), req?.profile, kb.facts, kb.guides);
       try { out = await chatJson(...buildReplyPrompt(st, client, req?.profile || {}, texts, promises, catalog), REPLY_MODELS); }
       catch (e) { console.warn("Suggested reply failed", e); }
       if (out.needs_reply !== false && out.question_summary) {

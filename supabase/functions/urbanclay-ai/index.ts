@@ -5,7 +5,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
   addQuestionToBrief, buildBrief, buildCardPrompt, buildReplyPrompt, isAcknowledgement, knowledgeText, mergeProfile, normalizeCard, normalizePhone,
-  parseJson, seriesFromProducts, type Product, type Static,
+  parseJson, seriesFromProducts, type Guide, type Product, type Static,
 } from "./core.ts";
 import STATIC from "./static.json" with { type: "json" };
 
@@ -96,16 +96,19 @@ async function rates(): Promise<Record<string, number>> {
 }
 
 // Product knowledge (public.product_knowledge), re-read at most once a minute so edits show up quickly.
-let kbCache: { at: number; rows: Product[]; facts: string } | null = null;
-async function knowledge(): Promise<{ rows: Product[]; facts: string }> {
+let kbCache: { at: number; rows: Product[]; facts: string; guides: Guide[] } | null = null;
+async function knowledge(): Promise<{ rows: Product[]; facts: string; guides: Guide[] }> {
   if (kbCache && Date.now() - kbCache.at < 60_000) return kbCache;
   try {
     const rows = await q<Product[]>(db.from("product_knowledge").select("*").eq("active", true).order("category"));
     const f = await q<any[]>(db.from("settings").select("value").eq("key", "company_facts"));
-    kbCache = { at: Date.now(), rows: rows || [], facts: f[0]?.value || "" };
+    let guides: Guide[] = [];
+    try { guides = await q<Guide[]>(db.from("application_guide").select("*").eq("active", true)); }
+    catch (e) { console.warn("Application guide not available", e); }
+    kbCache = { at: Date.now(), rows: rows || [], facts: f[0]?.value || "", guides };
   } catch (e) {
     console.warn("Product knowledge not available, using built-in catalogue", e);
-    kbCache = { at: Date.now(), rows: [], facts: "" };
+    kbCache = { at: Date.now(), rows: [], facts: "", guides: [] };
   }
   return kbCache;
 }
@@ -135,7 +138,7 @@ async function analyse(it: any, client: any, text: string, kind: string) {
   const promises = await q<any[]>(db.from("promises").select("*").eq("client_id", client.id).eq("done", false));
   const kb = await knowledge();
   const stRun: Static = { ...st, series: seriesFromProducts(kb.rows, st.series) };
-  const catalog = knowledgeText(st, kb.rows, text, req?.profile, kb.facts);
+  const catalog = knowledgeText(st, kb.rows, text, req?.profile, kb.facts, kb.guides);
   const [system, user] = buildCardPrompt(stRun, text, kind, client, req, history, promises, todayIst(), weekdayIst(), catalog);
   const card = normalizeCard(await chatJson(system, user, CARD_MODELS), stRun, client.stage || "Enquiry", await rates());
   const nba = card.next_best_action;
@@ -302,7 +305,7 @@ async function replyAlerts() {
       const promises = await q<any[]>(db.from("promises").select("*").eq("client_id", clientId).eq("done", false));
       let out: any = {};
       const kb = await knowledge();
-      const catalog = knowledgeText(st, kb.rows, texts.join("\n"), req?.profile, kb.facts);
+      const catalog = knowledgeText(st, kb.rows, texts.join("\n"), req?.profile, kb.facts, kb.guides);
       try { out = await chatJson(...buildReplyPrompt(st, client, req?.profile || {}, texts, promises, catalog), REPLY_MODELS); }
       catch (e) { console.warn("Suggested reply failed", e); }
       if (out.needs_reply !== false && out.question_summary) {

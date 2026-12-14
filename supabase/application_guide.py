@@ -1,0 +1,156 @@
+"""Where-to-use-what guide -> SQL seed for public.application_guide (editable in Supabase Table editor).
+
+Each row is a place or situation clients talk about, the words they use for it (English + Hindi/Hinglish),
+which products fit, which do not, and why. Based on the product facts in product_knowledge plus standard
+clay-cladding practice; edit freely.
+"""
+
+ROWS = [
+    ("Front elevation / exterior wall of a house",
+     "front elevation, elevation, front wall, front, ghar ke front, ghar ka front, facade, exterior wall, outside wall, bahar ki deewar, bahar ki wall, ghar ka front, bungalow front, villa front",
+     "Wirecut KilnEdge, Precision Press Smooth, Precision Press Textured, Handmade Single Tone, Handmade Wild Colors, Handmade Linear",
+     "Designer Clay Ceiling, Pressed Floor Tile, Hexagonal Clay Floor Tile",
+     "Brick tiles go on cured cement plaster with C2 adhesive; finish with a water repellent. For a brand-new exposed wall use Elevation Bricks instead of tiles."),
+    ("High-rise or commercial building facade",
+     "high rise, highrise, tower, multi storey, multistorey, storey, commercial building, office building, it park, hospital, mall, manzil, mala, floor building, floor ki building, floors building",
+     "Facade Panel, Flexible Brick Tile",
+     "Elevation Bricks",
+     "Above about 4-5 floors prefer the dry-clad Facade Panel system (A1, ventilated, no adhesive risk) or very light Flexible tiles; confirm the system with the office."),
+    ("Interior feature wall (living room, bedroom, hall)",
+     "living room, bedroom, hall, drawing room, interior wall, inside wall, andar ki deewar, accent wall, feature wall, highlight wall",
+     "Precision Press Smooth, Handmade Single Tone, Handmade Wild Colors, Handmade Linear, Wirecut KilnEdge, Flexible Brick Tile",
+     "Mangalore Pressed, Pressed Floor Tile",
+     "Any brick tile works; Handmade gives warmth, Precision gives a neat modern look, Flexible is fastest over existing walls."),
+    ("TV wall or fireplace",
+     "tv wall, tv unit, tv panel, fireplace, chimney wall",
+     "Handmade Wild Colors, Handmade Single Tone, Precision Press Textured, Wirecut KilnEdge, Flexible Brick Tile",
+     "",
+     "Clay is A1 non-combustible, so safe around fireplaces."),
+    ("Round column or pillar",
+     "round column, gol column, gol pillar, pillar, column, khamba, khambha, circular column",
+     "Flexible Brick Tile",
+     "Precision Press Smooth, Handmade Single Tone, Wirecut KilnEdge, Elevation Bricks",
+     "Only Flexible tiles bend around round columns (down to about 30 cm radius). Square columns can take any brick tile."),
+    ("Curved wall or arch",
+     "curve, curved wall, arch, gol deewar, dome, radius",
+     "Flexible Brick Tile, Capsule Brick",
+     "Facade Panel",
+     "Flexible tiles wrap curves; Capsule and Arc bricks suit decorative arches."),
+    ("Boundary or compound wall",
+     "boundary wall, compound wall, boundary, compound, gate wall, bahar ki boundary, chardiwari",
+     "Elevation Bricks, Wirecut KilnEdge, Precision Press Textured, Clay Breeze Blocks, Concrete Breeze Block",
+     "Designer Clay Ceiling, Pressed Floor Tile",
+     "New wall: build with Elevation Bricks and leave exposed. Existing plastered wall: clad with Wirecut or Textured tiles. Add jali panels for see-through sections."),
+    ("Staircase or lift wall needing air and light",
+     "staircase, stairs, seedhi, sidhi, lift wall, duct, stair wall, staircase wall",
+     "Clay Breeze Blocks, Concrete Breeze Block, Elevation Bricks",
+     "",
+     "Jali blocks give 45-55% open area for air and light; they are non-load-bearing, so build them inside an RCC frame. AirBrick ventilated bricks are the brick option."),
+    ("Balcony, terrace or privacy screen",
+     "balcony, terrace, privacy, screen, partition, parda, jaali wall, jali wall",
+     "Clay Breeze Blocks, Concrete Breeze Block",
+     "",
+     "Jali screens give privacy with airflow; reinforce tall or long screens."),
+    ("Parking, utility or ventilation wall",
+     "parking, utility, ventilation, hawa, air flow, airflow, store room, wash area",
+     "Clay Breeze Blocks, Concrete Breeze Block, Elevation Bricks",
+     "",
+     "Jali or AirBrick ventilated bricks keep air moving."),
+    ("Bathroom wall",
+     "bathroom, washroom, toilet, shower, bath, wet area",
+     "Precision Press Smooth, Wirecut KilnEdge, Handmade Single Tone, Handmade Wild Colors",
+     "Designer Clay Ceiling, Pressed Floor Tile",
+     "Brick tiles are fine on bathroom walls with a water-repellent coat; inside the direct shower splash zone seal well or use them only on dry walls."),
+    ("Kitchen backsplash",
+     "kitchen, rasoi, backsplash, platform wall, counter wall",
+     "Precision Press Smooth, Wirecut KilnEdge, Handmade Single Tone",
+     "",
+     "Seal the tiles so oil and stains wipe off."),
+    ("Indoor floor (living, verandah, farmhouse)",
+     "floor tile, floor tiles, flooring, farsh, floor pe, floor par, floor ke liye, verandah, aangan, living room floor, farmhouse floor",
+     "Pressed Floor Tile, Hexagonal Clay Floor Tile",
+     "Precision Press Smooth, Precision Press Textured, Handmade Single Tone, Handmade Wild Colors, Wirecut KilnEdge, Handmade Linear, Flexible Brick Tile",
+     "Brick wall tiles are not floor tiles. Seal clay floors before grouting."),
+    ("Outdoor floor, courtyard or pool side",
+     "courtyard, outdoor floor, pool, swimming pool, pool side, garden path, pathway, driveway",
+     "Pressed Floor Tile, Hexagonal Clay Floor Tile",
+     "Brick wall tiles, Flexible Brick Tile",
+     "Use clay floor tiles only sealed or under cover; standing water stains porous clay. Driveways for cars: confirm with the office."),
+    ("Sloping roof",
+     "roof, sloping roof, slope roof, kaul, khapre, kavelu, naliya, chhappar, tiled roof, mangalore",
+     "Mangalore Pressed, Designer Clay Ceiling",
+     "",
+     "Mangalore tiles on a sloping frame, with Designer Clay Ceiling tiles below for the inside look and extra insulation."),
+    ("Flat roof or terrace waterproofing",
+     "flat roof, terrace waterproofing, slab, leakage, waterproof",
+     "",
+     "Mangalore Pressed, Designer Clay Ceiling",
+     "We do not make a flat-roof or waterproofing product; say so honestly. Clay floor tiles can be laid on a covered terrace after waterproofing."),
+    ("Ceiling",
+     "ceiling, false ceiling, chhat ki ceiling, roof ceiling",
+     "Designer Clay Ceiling",
+     "",
+     "Designer Clay Ceiling tiles in 10 patterns, interior only."),
+    ("Cafe, restaurant or hotel interior",
+     "cafe, restaurant, hotel, resort, bar, lounge, showroom, boutique",
+     "Handmade Wild Colors, Handmade Linear, Handmade Single Tone, Capsule Brick, Flexible Brick Tile",
+     "",
+     "Handmade and textured finishes give character; Capsule bricks for 3D feature walls."),
+    ("Temple, heritage or traditional home",
+     "temple, mandir, heritage building, heritage look, heritage home, traditional, haveli, kerala house, goa house, old style",
+     "Handmade Single Tone, Handmade Wild Colors, Capsule Brick, Mangalore Pressed, Designer Clay Ceiling, Clay Breeze Blocks",
+     "",
+     "Hand-made clay and Mangalore roofs suit traditional architecture."),
+    ("Office, school or institutional building",
+     "office, school, college, institute, institutional, campus, factory",
+     "Wirecut KilnEdge, Elevation Bricks, Precision Press Smooth, Facade Panel",
+     "",
+     "Exposed wirecut brick is the classic institutional look; panels for large commercial facades."),
+    ("Old building, weight limit or over existing tiles",
+     "old building, purani building, renovation, existing tiles, over tiles, weight, halka, lightweight, light weight",
+     "Flexible Brick Tile",
+     "Elevation Bricks",
+     "Flexible tiles weigh only 6-8 kg/m2 and go over existing surfaces; full bricks add heavy load."),
+    ("New load-bearing wall",
+     "load bearing, load-bearing, structural wall, new wall, construction, eent ki deewar",
+     "Elevation Bricks",
+     "Clay Breeze Blocks, Concrete Breeze Block, Precision Press Smooth, Flexible Brick Tile",
+     "Only Elevation Bricks build walls; jali and tiles are never load-bearing."),
+    ("Green building (LEED / IGBC / GRIHA)",
+     "leed, igbc, griha, green building, sustainable, eco friendly",
+     "Facade Panel, Clay Breeze Blocks, Elevation Bricks",
+     "",
+     "Natural fired clay and ventilated facades help green-building credits; documentation on request."),
+    ("Coastal or heavy-rain area",
+     "coastal, sea side, beach, heavy rain, monsoon, konkan, goa, mumbai rain, humidity",
+     "Facade Panel, Capsule Brick, Precision Press Smooth, Handmade Wild Colors",
+     "",
+     "Prefer lower water absorption (Facade Panel 4-5%, Capsule 8-10%, Precision Smooth 10-11%) and always add a water repellent outside."),
+    ("3D or textured feature wall",
+     "3d, relief, texture wall, textured wall, pattern wall, design wall",
+     "Capsule Brick, Precision Press Textured, Handmade Wild Colors",
+     "",
+     "Capsule and Arc bricks give real depth; Woodbark textures give grain."),
+]
+
+COLS = ["place", "keywords", "use_products", "avoid_products", "note"]
+
+
+def lit(v):
+    return "null" if v is None else "'" + str(v).replace("'", "''") + "'"
+
+
+def sql() -> str:
+    values = ",\n".join("(" + ", ".join(lit(x) for x in r) + ")" for r in ROWS)
+    upd = ", ".join(f"{c} = excluded.{c}" for c in COLS[1:])
+    return (f"insert into public.application_guide ({', '.join(COLS)}) values\n{values}\n"
+            f"on conflict (place) do update set {upd}, updated_at = now();\n")
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+    if "--json" in sys.argv:
+        print(json.dumps([dict(zip(COLS, r)) for r in ROWS], ensure_ascii=False))
+    else:
+        print(sql())

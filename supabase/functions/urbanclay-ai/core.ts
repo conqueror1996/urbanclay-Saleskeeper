@@ -132,21 +132,57 @@ export function seriesFromProducts(rows: Product[], fallback: Static["series"]):
 
 function words(t: string): string { return " " + (t || "").toLowerCase().replace(/[^a-z0-9\u0900-\u097f]+/g, " ") + " "; }
 
-/** The products a conversation is about: keyword and name matches, best first. */
-export function pickProducts(rows: Product[], text: string, profile: any, max = 4): Product[] {
-  const hay = words(text + " " + JSON.stringify(profile?.product_match || "") + " " + JSON.stringify(profile?.design_intent || "") +
-    " " + JSON.stringify(profile?.project || ""));
+/** One row of public.application_guide: a place clients talk about and what to use there. */
+export type Guide = { place: string; keywords: string | null; use_products: string | null; avoid_products: string | null;
+  note: string | null; active?: boolean };
+
+function hayOf(text: string, profile: any): string {
+  return words(text + " " + JSON.stringify(profile?.product_match || "") + " " + JSON.stringify(profile?.design_intent || "") +
+    " " + JSON.stringify(profile?.project || "") + " " + JSON.stringify(profile?.brief?.products?.plan || ""));
+}
+const hits = (hay: string, list: string | null | undefined, sep = ",") =>
+  (list || "").split(sep).map((k) => words(k).trim()).filter((kw) => kw.length > 2 && hay.includes(" " + kw + " "));
+
+/** Places (front elevation, bathroom, round column...) this conversation is about. */
+export function matchGuides(guides: Guide[], text: string, profile: any): Guide[] {
+  const hay = hayOf(text, profile);
+  // "12 floor ki building", "G+7", "15 storey": a tall building, not a floor tile
+  const tall = /\b([4-9]|[1-9]\d)\s*(floor|floors|storey|storeys|story|manzil|mala)\b|\bg\s*\d{1,2}\b/.test(hay);
+  return (guides || []).filter((g) => g.active !== false)
+    .map((g) => {
+      let n = hits(hay, g.keywords).length + (hay.includes(" " + words(g.place).trim() + " ") ? 3 : 0);
+      if (tall && /high-rise/i.test(g.place)) n += 4;
+      if (tall && /indoor floor/i.test(g.place)) n -= 2;
+      return { g, n };
+    })
+    .filter((x) => x.n > 0).sort((a, b) => b.n - a.n).slice(0, 4).map((x) => x.g);
+}
+
+/** The products a conversation is about: product names, colour/finish names, nicknames, and the places discussed. */
+export function pickProducts(rows: Product[], text: string, profile: any, max = 4, guides: Guide[] = []): Product[] {
+  const hay = hayOf(text, profile);
+  const placeBoost = new Map<string, number>();
+  matchGuides(guides, text, profile).forEach((g, rank) => {
+    for (const p of (g.use_products || "").split(",")) {
+      const k = p.trim().toLowerCase();
+      if (k) placeBoost.set(k, (placeBoost.get(k) || 0) + (rank === 0 ? 6 : 2));   // the main place counts most
+    }
+  });
   const scored = rows.filter((r) => r.active !== false).map((r) => {
-    let score = 0;
+    let score = placeBoost.get(r.series.toLowerCase()) || 0;
     const name = words(r.series).trim();
     if (name && hay.includes(" " + name + " ")) score += 10;
-    for (const k of (r.keywords || "").split(",")) {
-      const kw = words(k).trim();
-      if (kw && hay.includes(" " + kw + " ")) score += kw.includes(" ") ? 3 : 2;
-    }
+    for (const kw of hits(hay, r.keywords)) score += kw.includes(" ") ? 3 : 2;
+    // colour / finish names, e.g. "Heritage Red", "Woodbark", "Clay Amber"
+    const finishes = (r.finishes || "").replace(/[;:]/g, ",").replace(/([a-z])([A-Z])/g, "$1 $2");
+    for (const f of hits(hay, finishes)) if (f.split(" ").length >= 1 && f.length > 4) score += 6;
     return { r, score };
   }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score);
   return scored.slice(0, max).map((x) => x.r);
+}
+
+function guideLine(g: Guide): string {
+  return `- ${g.place}: use ${g.use_products || "none of our products"}` + (g.avoid_products ? `; NOT ${g.avoid_products}` : "") + ".";
 }
 
 function priceText(r: Product): string {
@@ -174,10 +210,13 @@ export function productDetail(r: Product): string {
 }
 
 /** Catalogue text for the AI: every product in one line, full detail for the ones this conversation is about. */
-export function knowledgeText(st: Static, rows: Product[], text: string, profile: any, companyFacts = ""): string {
+export function knowledgeText(st: Static, rows: Product[], text: string, profile: any, companyFacts = "",
+  guides: Guide[] = []): string {
   if (!rows?.length) return st.catalog_text;
   const active = rows.filter((r) => r.active !== false);
-  const picked = pickProducts(active, text, profile);
+  const picked = pickProducts(active, text, profile, 4, guides);
+  const places = matchGuides(guides, text, profile);
+  const others = (guides || []).filter((g) => g.active !== false && !places.includes(g));
   const rules = st.catalog_text.includes("Selection rules:") ? st.catalog_text.slice(st.catalog_text.indexOf("Selection rules:")) : "";
   return [
     "Company: UrbanClay (claytile.in). Clay Series product catalogue (every product, one line each):",
@@ -186,6 +225,9 @@ export function knowledgeText(st: Static, rows: Product[], text: string, profile
       "(size, thickness, weight, pieces per sq ft, absorption, where to use, installation, colours, price unit) exactly from " +
       "these facts. If a fact says 'not known', say you will confirm. Never invent specifications.\n" +
       picked.map(productDetail).join("\n\n") : "",
+    places.length ? "\nWHERE TO USE WHAT for the places in this conversation (follow this when matching products to places):\n" +
+      places.map((g) => guideLine(g) + (g.note ? " " + g.note : "")).join("\n") : "",
+    others.length ? "\nWhere to use what, other places:\n" + others.map(guideLine).join("\n") : "",
     companyFacts ? "\n" + companyFacts : "",
     "\n" + rules,
   ].filter(Boolean).join("\n");
@@ -218,6 +260,8 @@ export function normalizeCard(raw: any, st: Static, currentStage = "Enquiry", ra
   card.questions = card.questions.filter((q: any) => q && typeof q === "object" && q.q)
     .map((q: any) => ({ q: String(q.q).trim(), answered: asBool(q.answered) === true, answer: typeof q.answer === "string" ? q.answer.trim() : "" }));
   card.products_interested = card.products_interested.filter((x: any) => typeof x === "string" && x.trim()).slice(0, 5);
+  card.product_plan = card.product_plan.filter((p: any) => p && typeof p === "object" && p.place && p.product)
+    .map((p: any) => ({ place: String(p.place).trim(), product: String(p.product).trim(), finish: p.finish || "", why: p.why || "" })).slice(0, 6);
   card.objections = card.objections.filter((o: any) => o && typeof o === "object" && o.detail);
   card.ask_next_call = card.ask_next_call.filter((a: any) => typeof a === "string" && a.trim()).slice(0, 6);
   card.next_step.due = dateOrNull(card.next_step.due);
@@ -304,7 +348,13 @@ export function buildBrief(old: any, card: any, profile: any, nowIso: string, so
   b.asked = b.asked.slice(-25);
   const pm = card.product_match || {};
   const interested = new Set<string>([...(b.products.interested || []), ...(card.products_interested || [])]);
+  const plan: any[] = [...(old?.products?.plan || [])];
+  for (const p of card.product_plan || []) {
+    const i = plan.findIndex((x) => sameQuestion(x.place, p.place));
+    if (i >= 0) plan[i] = { ...plan[i], ...p }; else plan.push(p);
+  }
   b.products = {
+    plan: plan.slice(-8),
     interested: [...interested].slice(-6),
     recommended: pm.series || b.products.recommended || "",
     finish: pm.finish || b.products.finish || "",
@@ -394,7 +444,12 @@ export function buildCardPrompt(st: Static, transcript: string, kind: string, cl
     "- questions: list EVERY question the client asked (product, price, size, delivery, installation, samples...), " +
     "say whether we answered it in this conversation, and always give the correct answer from the product facts so " +
     "the salesperson can reply. If the facts do not cover it, leave answer empty.\n" +
-    "- products_interested: catalogue products the client mentioned or asked about; product_match: the best fit.\n" +
+    "- products_interested: catalogue products the client mentioned or asked about, recognised from product names, " +
+    "colour/finish names (e.g. Heritage Red, Woodbark, Clay Amber) or nicknames (eent wali tile, kaul, jaali).\n" +
+    "- product_plan: one line per place in the project (front elevation, round column, staircase wall, floor...), " +
+    "with the right product for THAT place from the where-to-use-what guide, and why. product_match: the main product.\n" +
+    "- If the client wants a product for a place where it does not belong (e.g. brick wall tiles on a floor, " +
+    "jali as a load-bearing wall), say so politely and suggest the right product.\n" +
     "- next_best_action.say_this must first answer the client's open questions, then move the deal forward.\n" +
     "- Use the full product details: match the product to the surface, weight limits, exposure and look; " +
     "if the client asked a technical question (size, thickness, pieces, installation, where it can be used), put the " +
