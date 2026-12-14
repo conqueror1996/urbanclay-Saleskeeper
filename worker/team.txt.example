@@ -1,0 +1,4 @@
+# UrbanClay team: who may use the app. One line per person:  email = Name, role
+# role is "sales" (sees own clients) or "manager" (sees everyone). Save with Cmd+S.
+# Then create the login in Supabase (Authentication > Users > Add user) if it doesn't exist yet.
+rahul@urbanclay.in = Rahul, sales

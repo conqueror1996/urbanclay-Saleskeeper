@@ -14,6 +14,7 @@ from backup import run_backup
 from llm import LLM
 from pipeline import apply_confirmed, cleanup_old_audio, process_interaction, purge_blocked
 from status import write_report
+from team_sync import sync as sync_team
 from supa import Supabase
 from stt import transcribe
 
@@ -98,6 +99,10 @@ def main() -> None:
 
             now = datetime.now(config.TZ)
             if time.time() - last_alert_check > 60:
+                try:
+                    sync_team(db)
+                except Exception:
+                    log.warning("Could not apply team.txt")
                 purged = purge_blocked(db)
                 if purged:
                     log.info("Deleted %d message(s) from people marked 'Not a client'", purged)

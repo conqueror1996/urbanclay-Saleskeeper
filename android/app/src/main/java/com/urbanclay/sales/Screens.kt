@@ -68,6 +68,8 @@ sealed class Screen {
 
 class Nav(val go: (Screen) -> Unit, val back: () -> Unit)
 
+class NotOnTeam : Exception("This login is not on the team yet")
+
 private val pageModifier = Modifier.fillMaxSize().background(Ground)
 
 // ------------------------------------------------------------------ Login
@@ -111,6 +113,7 @@ fun HomeScreen(api: Api, nav: Nav) {
     var adding by remember { mutableStateOf(false) }
     val data by load(tick) {
         runCatching { Privacy.refresh(ctx, api) }
+        if (api.get("team?select=id&id=eq.$uid").length() == 0) throw NotOnTeam()
         val today = Api.enc(todayStartIso())
         val calls = api.get("interactions?select=id&kind=eq.call&salesperson_id=eq.$uid&occurred_at=gte.$today").length()
         val hot = api.get("clients?select=id&heat=eq.hot&owner_id=eq.$uid").length()
@@ -134,6 +137,14 @@ fun HomeScreen(api: Api, nav: Nav) {
         }
         val r = data
         if (r == null) { Loading(); return@Column }
+        if (r.exceptionOrNull() is NotOnTeam) {
+            Section("Not linked to the team yet", accent = true) {
+                Text("You're signed in as ${api.email ?: ""}, but this login isn't on the UrbanClay sales team, " +
+                    "so calls and messages can't be saved yet. Ask your manager to add your email to the team list. " +
+                    "This screen updates by itself once you're added.", fontSize = 14.sp, color = Ink, lineHeight = 20.sp)
+            }
+            return@Column
+        }
         r.exceptionOrNull()?.let { ErrorText(it); return@Column }
         val v = r.getOrThrow()
         @Suppress("UNCHECKED_CAST") val waiting = v[3] as List<JSONObject>

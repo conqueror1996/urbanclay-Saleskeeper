@@ -490,3 +490,19 @@ def test_status_report_never_crashes():
     text = build_report(db)
     assert "rahul@urbanclay.in: linked as sales" in text and "new@urbanclay.in: NOT linked" in text
     assert "call / failed: 1" in text and "FAILED call: No speech" in text
+
+
+def test_team_file_links_existing_logins_and_invites_new(tmp_path, monkeypatch):
+    import team_sync
+    db = FakeDB()
+    db.t["team_invites"] = []
+    db.auth_users = lambda: [{"id": "u1", "email": "URBANCLAY.in@gmail.com"}, {"id": "u2", "email": "iamrichie44@gmail.com"}]
+    f = tmp_path / "team.txt"
+    f.write_text("# comment\nurbanclay.in@gmail.com = Owner, manager\niamrichie44@gmail.com = Richie, sales\n"
+                 "rahul@urbanclay.in = Rahul\nbad line\n")
+    monkeypatch.setattr(team_sync, "TEAM_FILE", f)
+    assert team_sync.sync(db) == 2
+    team = {r["id"]: (r["name"], r["role"]) for r in db.t["team"]}
+    assert team == {"u1": ("Owner", "manager"), "u2": ("Richie", "sales")}
+    assert {r["email"] for r in db.t["team_invites"]} == {"urbanclay.in@gmail.com", "iamrichie44@gmail.com", "rahul@urbanclay.in"}
+    assert team_sync.sync(db) == 0          # unchanged file is not re-applied
