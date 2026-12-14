@@ -148,6 +148,19 @@ async function processNext(): Promise<string | null> {
   const claimed = await q<any[]>(db.from("interactions").update({ status: "processing" }).eq("id", next[0].id).in("status", ["new", "uploaded"]).select());
   if (!claimed.length) return "skipped";               // another run took it
   const it = claimed[0];
+  // Same call uploaded twice by the phone: keep the first, drop the copy (and its audio).
+  if (it.kind === "call" || it.kind === "voice_note") {
+    const twins = await q<any[]>(db.from("interactions").select("id").neq("id", it.id).eq("salesperson_id", it.salesperson_id)
+      .eq("kind", it.kind).eq("occurred_at", it.occurred_at).in("status", ["processing", "ready", "done", "uploaded", "new"])
+      .lt("created_at", it.created_at));
+    const done = await q<any[]>(db.from("interactions").select("id").neq("id", it.id).eq("salesperson_id", it.salesperson_id)
+      .eq("kind", it.kind).eq("occurred_at", it.occurred_at).in("status", ["processing", "ready", "done"]));
+    if (twins.length || done.length) {
+      if (it.audio_path) await db.storage.from("inbox").remove([it.audio_path]);
+      await q(db.from("interactions").update({ status: "done", audio_path: null, error: "Duplicate upload (ignored)" }).eq("id", it.id));
+      return "duplicate";
+    }
+  }
   try {
     const client = await getOrCreateClient(it);
     if (client.blocked) {                              // "Not a client": keep nothing
@@ -177,7 +190,12 @@ async function processNext(): Promise<string | null> {
     await q(db.from("interactions").update(patch).eq("id", it.id));
     return `${it.kind} ok`;
   } catch (e) {
-    await db.from("interactions").update({ status: "failed", error: String(e).slice(0, 500) }).eq("id", it.id);
+    const msg = String(e);
+    if (/error 429|rate limit/i.test(msg)) {          // AI busy: put it back in the queue, try again next minute
+      await db.from("interactions").update({ status: "uploaded", error: "AI busy, retrying: " + msg.slice(0, 200) }).eq("id", it.id);
+      return "busy";
+    }
+    await db.from("interactions").update({ status: "failed", error: msg.slice(0, 500) }).eq("id", it.id);
     console.error("Failed", it.id, e);
     return `${it.kind} failed`;
   }
@@ -292,6 +310,7 @@ Deno.serve(async (req) => {
       const r = await processNext();
       if (!r) break;
       done.push(r);
+      if (r === "busy") break;                         // rate limit: stop for this minute
     }
     if (task === "tick") {
       for (const [name, fn] of [["confirm", applyConfirmed], ["blocked", purgeBlocked], ["replies", replyAlerts], ["promises", promiseAlerts]] as const) {
