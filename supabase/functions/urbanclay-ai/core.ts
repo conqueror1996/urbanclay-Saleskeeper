@@ -1,0 +1,261 @@
+// UrbanClay cloud AI: pure logic (no network). Same behaviour as the tested Python office AI.
+// deno-lint-ignore-file no-explicit-any
+
+export type Static = {
+  card_schema: Record<string, any>;
+  catalog_text: string;
+  playbook_text: string;
+  stages: string[];
+  series: { name: string; category: string; website_range: number[] | null; rate_per_sqft: number | null }[];
+};
+
+const HEATS = ["hot", "warm", "cold"];
+const CHANNELS = ["call", "whatsapp", "visit", "email"];
+
+export function parseJson(text: string): any {
+  let t = (text || "").trim();
+  const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fence) t = fence[1].trim();
+  try {
+    return JSON.parse(t);
+  } catch {
+    const a = t.indexOf("{"), b = t.lastIndexOf("}");
+    if (a !== -1 && b > a) return JSON.parse(t.slice(a, b + 1));
+    throw new Error("Model did not return JSON: " + t.slice(0, 200));
+  }
+}
+
+export function dateOrNull(v: any): string | null {
+  if (!v || typeof v !== "string") return null;
+  const d = v.slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d)) ? d : null;
+}
+
+function asBool(v: any): boolean | null {
+  if (typeof v === "boolean") return v;
+  if (typeof v === "string") {
+    const s = v.toLowerCase();
+    if (["true", "yes", "haan"].includes(s)) return true;
+    if (["false", "no", "nahi"].includes(s)) return false;
+  }
+  return null;
+}
+
+function asNumber(v: any): number | null {
+  if (typeof v === "number" && v > 0) return v;
+  if (typeof v === "string") {
+    const n = parseFloat(v.replace(/[^\d.]/g, ""));
+    return isFinite(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
+function toInt(v: any): number | null {
+  const n = typeof v === "number" ? v : parseFloat(String(v ?? ""));
+  return isFinite(n) ? Math.trunc(n) : null;
+}
+
+export function findSeries(st: Static, category?: string | null, series?: string | null) {
+  const ws = (series || "").toLowerCase().trim();
+  const wc = (category || "").toLowerCase().trim();
+  let best: Static["series"][number] | null = null;
+  for (const s of st.series) {
+    const n = s.name.toLowerCase();
+    if (ws && (n.includes(ws) || ws.includes(n))) return s;
+    if (!best && wc && s.category.toLowerCase().includes(wc)) best = s;
+  }
+  return best;
+}
+
+export function computeQuote(card: any, st: Static, rates: Record<string, number>) {
+  const area = card.site?.area_sqft;
+  const m = card.product_match || {};
+  const s = findSeries(st, m.category, m.series);
+  if (!area || !s) return { area_sqft: area ?? null, series: s?.name ?? null, total: null, note: "Need area and product to quote" };
+  const rate = rates[s.name.toLowerCase()] || (s.rate_per_sqft ? Number(s.rate_per_sqft) : null);
+  if (rate) {
+    const wastage = rates["wastage %"] || 0, transport = rates["transport per sq ft"] || 0;
+    const install = rates["installation per sq ft"] || 0, gst = rates["gst %"];
+    const orderArea = area * (1 + wastage / 100);
+    const material = orderArea * rate;
+    const subtotal = material + area * transport + area * install;
+    const total = subtotal * (1 + (gst || 0) / 100);
+    const parts = [`${Math.round(orderArea)} sq ft x Rs ${rate}` + (wastage ? ` (incl. ${wastage}% wastage)` : "")];
+    if (transport) parts.push(`transport Rs ${Math.round(area * transport).toLocaleString("en-IN")}`);
+    if (install) parts.push(`installation Rs ${Math.round(area * install).toLocaleString("en-IN")}`);
+    parts.push(gst ? `GST ${gst}%` : "+ GST");
+    return { area_sqft: area, order_area_sqft: Math.round(orderArea), series: s.name, rate, material: Math.round(material),
+      total: Math.round(total), gst_included: !!gst, note: "Rate card: " + parts.join(", ") };
+  }
+  if (s.website_range) {
+    const [lo, hi] = s.website_range;
+    return { area_sqft: area, series: s.name, rate_range: [lo, hi], total_range: [Math.round(area * lo), Math.round(area * hi)],
+      note: "Indicative, website range. Add your rate in the rate card" };
+  }
+  return { area_sqft: area, series: s.name, total: null, note: "Rate pending in the rate card" };
+}
+
+export function normalizeCard(raw: any, st: Static, currentStage = "Enquiry", rates: Record<string, number> = {}) {
+  const card: any = {};
+  for (const [key, tmpl] of Object.entries(st.card_schema)) {
+    const v = raw?.[key];
+    if (tmpl && typeof tmpl === "object" && !Array.isArray(tmpl)) {
+      card[key] = {};
+      for (const k of Object.keys(tmpl)) card[key][k] = v && typeof v === "object" && !Array.isArray(v) ? (v[k] ?? null) : null;
+    } else if (Array.isArray(tmpl)) card[key] = Array.isArray(v) ? v : [];
+    else card[key] = typeof v === "string" ? v : "";
+  }
+  card.site.area_sqft = asNumber(card.site.area_sqft);
+  card.commercial.decision_maker = asBool(card.commercial.decision_maker);
+
+  const s = card.seriousness;
+  s.score = Math.max(0, Math.min(100, toInt(s.score) ?? 0));
+  let heat = String(s.heat || "").toLowerCase();
+  if (!HEATS.includes(heat)) heat = s.score >= 70 ? "hot" : s.score >= 40 ? "warm" : "cold";
+  s.heat = heat;
+  s.reasons = (Array.isArray(s.reasons) ? s.reasons : []).filter((r: any) => typeof r === "string" && r.trim());
+
+  card.suggested_stage = st.stages.includes(card.suggested_stage) ? card.suggested_stage : currentStage;
+  card.promises = card.promises
+    .filter((p: any) => p && typeof p === "object" && String(p.what || "").trim())
+    .map((p: any) => ({ by: p.by === "client" ? "client" : "us", what: String(p.what).trim(), due: dateOrNull(p.due) }));
+  card.questions = card.questions.filter((q: any) => q && typeof q === "object" && q.q);
+  card.objections = card.objections.filter((o: any) => o && typeof o === "object" && o.detail);
+  card.ask_next_call = card.ask_next_call.filter((a: any) => typeof a === "string" && a.trim()).slice(0, 6);
+  card.next_step.due = dateOrNull(card.next_step.due);
+  card.next_decision.by_when = dateOrNull(card.next_decision.by_when);
+
+  const nba = card.next_best_action;
+  const ch = String(nba.channel || "").toLowerCase();
+  nba.channel = CHANNELS.includes(ch) ? ch : "call";
+  nba.when = dateOrNull(nba.when);
+  for (const k of ["action", "say_this", "why"]) nba[k] = typeof nba[k] === "string" ? nba[k] : "";
+  if (!nba.action) {
+    nba.action = card.next_step.action || "";
+    nba.when = nba.when || card.next_step.due;
+  }
+  card.close_plan = card.close_plan.filter((c: any) => typeof c === "string" && c.trim()).slice(0, 5);
+  card.deal_risks = card.deal_risks.filter((r: any) => typeof r === "string" && r.trim()).slice(0, 4);
+  const wp = toInt(raw?.win_probability);
+  card.win_probability = wp === null ? null : Math.max(0, Math.min(100, wp));
+  card.quote = computeQuote(card, st, rates);
+  return card;
+}
+
+export function mergeProfile(old: any, card: any, nowIso: string) {
+  const profile: any = { ...(old || {}) };
+  for (const section of ["client", "project", "site", "design_intent", "commercial", "product_match"]) {
+    const merged: any = { ...(profile[section] || {}) };
+    for (const [k, v] of Object.entries(card[section] || {})) {
+      if (v !== null && v !== "" && v !== "unknown" && !(Array.isArray(v) && v.length === 0)) merged[k] = v;
+    }
+    profile[section] = merged;
+  }
+  profile.next_decision = card.next_decision;
+  profile.updated = nowIso;
+  return profile;
+}
+
+const ACK_WORDS = new Set(("ok okay okk okkk k kk okie oki thanks thank you thanku thankyou thx ty tnx welcome noted done " +
+  "sure fine great good nice cool perfect received got it yes yeah yup ji haan han ha hmm hm acha accha achha theek " +
+  "thik hai h sir maam madam bhai dhanyavad dhanyawad shukriya mil gaya gya milgaya will do check and a the very much " +
+  "so too bye gn gm night morning regards jai hind ram radhe namaste namaskar").split(" "));
+
+export function isAcknowledgement(text: string | null | undefined): boolean {
+  const t = (text || "").trim().toLowerCase();
+  if (!t) return true;
+  if (t.includes("?")) return false;
+  const words = t.match(/[a-z]+|[ऀ-ॿ]+/g) || [];
+  if (words.length === 0) return true;
+  return words.length <= 6 && words.every((w) => ACK_WORDS.has(w));
+}
+
+/** JSON written the way Python's json.dumps(ensure_ascii=False) writes it, so prompts match the office AI. */
+export function pyJson(v: any): string {
+  if (v === null || v === undefined) return "null";
+  if (Array.isArray(v)) return "[" + v.map(pyJson).join(", ") + "]";
+  if (typeof v === "object") return "{" + Object.entries(v).map(([k, x]) => JSON.stringify(k) + ": " + pyJson(x)).join(", ") + "}";
+  return JSON.stringify(v);
+}
+
+const KIND_LABEL: Record<string, string> = { call: "phone call", voice_note: "salesperson voice note" };
+
+export function buildCardPrompt(st: Static, transcript: string, kind: string, client: any, requirement: any,
+  history: any[], promises: any[], todayIso: string, weekday: string): [string, string] {
+  const system =
+    "You are a senior sales executive at UrbanClay, an Indian clay cladding company, and an expert in " +
+    "architecture and building materials. You write the sales note after every client conversation.\n" +
+    "Rules:\n" +
+    "- The conversation may be in Hindi, English or Hinglish. Understand all three. Write the note in English.\n" +
+    "- Only record what was actually said. If something was not said, leave it empty or null. Never invent " +
+    "budgets, areas, dates or names.\n" +
+    "- Recommend the best product from the catalogue below using the selection rules, and explain why " +
+    "in one sentence a client would understand.\n" +
+    "- Do not state prices. The system calculates the quote from the rate card.\n" +
+    "- Convert relative dates (kal, parso, next Friday) into real dates using today's date.\n" +
+    "- Score seriousness 0-100: budget known, timeline under 3 months, decision-maker on call, site ready, " +
+    "asked for samples or quote all raise it; only asking price, no project details, or going silent lower it.\n" +
+    "- Compare with the client file and note what changed since last time.\n" +
+    "- Then act as the sales head deciding how to WIN this order. Using the playbook and everything the client " +
+    "said, choose the single next_best_action that moves this deal closest to an order, with a date, the channel, " +
+    "and say_this: words the salesperson can use as-is, in the client's language style (Hinglish if they spoke " +
+    "Hinglish), answering their real concern. Never promise discounts, dates or services not in the client file " +
+    "or playbook. Lay out close_plan (steps left to the order), deal_risks, and win_probability 0-100.\n" +
+    `- suggested_stage must be one of: ${st.stages.join(", ")}.\n` +
+    "Reply with ONE JSON object in exactly this shape:\n" +
+    pyJson(st.card_schema) + "\n\n" + st.catalog_text + "\n\n" + st.playbook_text;
+  const past = history.map((h) => `- ${String(h.created_at || "").slice(0, 10)}: ${h.summary || ""}`).join("\n") || "none";
+  const open = promises.map((p) => `- ${p.by_party}: ${p.what} (due ${p.due_date ?? "None"})`).join("\n") || "none";
+  const user =
+    `Today: ${todayIso} (${weekday})\n` +
+    `Conversation type: ${KIND_LABEL[kind] || "WhatsApp chat"}\n` +
+    `Current stage: ${client?.stage || "Enquiry"}\n` +
+    `Known requirement so far: ${pyJson(requirement?.profile || {})}\n` +
+    `Earlier notes:\n${past}\n` +
+    `Open promises:\n${open}\n\n` +
+    `Transcript:\n${transcript}`;
+  return [system, user];
+}
+
+export function buildReplyPrompt(st: Static, client: any, profile: any, messages: string[], promises: any[]): [string, string] {
+  const system =
+    "You are an UrbanClay salesperson replying on WhatsApp. Write ONE short, warm, professional reply " +
+    "(max 3 sentences) in the same language style the client used (Hindi, English or Hinglish in Latin script). " +
+    "Answer what they asked using only the client file and catalogue. Never invent prices, dates, stock or " +
+    "services: if you don't know, say you'll confirm and give a time. End with one clear next step.\n" +
+    "Decide first whether the messages need an answer at all: needs_reply is false when the client is only " +
+    "thanking, acknowledging, confirming, saying goodbye or sending something with nothing asked or pending; " +
+    "true when they ask, request, complain, share a requirement, or expect us to act.\n" +
+    'Reply as JSON: {"needs_reply": true, "question_summary": "what the client asked, in English, one line", ' +
+    '"reply": "..."}\n\n' + st.catalog_text + "\n\n" + st.playbook_text;
+  const open = promises.map((p) => `- ${p.by_party}: ${p.what} (due ${p.due_date ?? "None"})`).join("\n") || "none";
+  const user =
+    `Client: ${client?.name || "unknown"}, stage ${client?.stage}\n` +
+    `Client file: ${pyJson(profile || {})}\n` +
+    `Open promises:\n${open}\n\n` +
+    "Unanswered messages from the client:\n" + messages.map((m) => `- ${m}`).join("\n");
+  return [system, user];
+}
+
+export function normalizePhone(p: string | null | undefined): string | null {
+  const d = (p || "").replace(/\D/g, "");
+  return d.length >= 10 ? d.slice(-10) : (d || null);
+}
+
+export function noteText(c: any): string {
+  const q = c.quote || {};
+  let quote = q.note || "";
+  if (q.total) quote = `Rs ${q.total.toLocaleString("en-IN")} (${q.note})`;
+  else if (q.total_range) quote = `Rs ${q.total_range[0].toLocaleString("en-IN")} - ${q.total_range[1].toLocaleString("en-IN")} (${q.note})`;
+  const nba = c.next_best_action || {};
+  const parts = [
+    c.summary || "",
+    `Seriousness: ${c.seriousness.heat} ${c.seriousness.score} - ${c.seriousness.reasons.join("; ")}`,
+    `Product: ${c.product_match.series || ""} ${c.product_match.finish || ""} - ${c.product_match.reason || ""}`,
+    `Quote suggestion: ${quote}`,
+    nba.action ? `Next best action (${nba.channel}, ${nba.when || "asap"}): ${nba.action}` : "",
+    nba.say_this ? `Say this: ${nba.say_this}` : "",
+    c.close_plan?.length ? "Close plan: " + c.close_plan.join(" > ") : "",
+  ];
+  return parts.filter((p) => p.trim()).join("\n");
+}

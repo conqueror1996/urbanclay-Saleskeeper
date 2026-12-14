@@ -1,0 +1,561 @@
+// UrbanClay cloud AI (Supabase Edge Function).
+// Called by the database the moment a call/message arrives, and every minute by a schedule.
+// Turns calls into sales notes, writes reply alerts, and keeps a health record. No server or Mac needed.
+// deno-lint-ignore-file no-explicit-any
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+// ---------------------------------------------------------------- shared logic
+// UrbanClay cloud AI: pure logic (no network). Same behaviour as the tested Python office AI.
+
+type Static = {
+  card_schema: Record<string, any>;
+  catalog_text: string;
+  playbook_text: string;
+  stages: string[];
+  series: { name: string; category: string; website_range: number[] | null; rate_per_sqft: number | null }[];
+};
+
+const HEATS = ["hot", "warm", "cold"];
+const CHANNELS = ["call", "whatsapp", "visit", "email"];
+
+function parseJson(text: string): any {
+  let t = (text || "").trim();
+  const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fence) t = fence[1].trim();
+  try {
+    return JSON.parse(t);
+  } catch {
+    const a = t.indexOf("{"), b = t.lastIndexOf("}");
+    if (a !== -1 && b > a) return JSON.parse(t.slice(a, b + 1));
+    throw new Error("Model did not return JSON: " + t.slice(0, 200));
+  }
+}
+
+function dateOrNull(v: any): string | null {
+  if (!v || typeof v !== "string") return null;
+  const d = v.slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d)) ? d : null;
+}
+
+function asBool(v: any): boolean | null {
+  if (typeof v === "boolean") return v;
+  if (typeof v === "string") {
+    const s = v.toLowerCase();
+    if (["true", "yes", "haan"].includes(s)) return true;
+    if (["false", "no", "nahi"].includes(s)) return false;
+  }
+  return null;
+}
+
+function asNumber(v: any): number | null {
+  if (typeof v === "number" && v > 0) return v;
+  if (typeof v === "string") {
+    const n = parseFloat(v.replace(/[^\d.]/g, ""));
+    return isFinite(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
+function toInt(v: any): number | null {
+  const n = typeof v === "number" ? v : parseFloat(String(v ?? ""));
+  return isFinite(n) ? Math.trunc(n) : null;
+}
+
+function findSeries(st: Static, category?: string | null, series?: string | null) {
+  const ws = (series || "").toLowerCase().trim();
+  const wc = (category || "").toLowerCase().trim();
+  let best: Static["series"][number] | null = null;
+  for (const s of st.series) {
+    const n = s.name.toLowerCase();
+    if (ws && (n.includes(ws) || ws.includes(n))) return s;
+    if (!best && wc && s.category.toLowerCase().includes(wc)) best = s;
+  }
+  return best;
+}
+
+function computeQuote(card: any, st: Static, rates: Record<string, number>) {
+  const area = card.site?.area_sqft;
+  const m = card.product_match || {};
+  const s = findSeries(st, m.category, m.series);
+  if (!area || !s) return { area_sqft: area ?? null, series: s?.name ?? null, total: null, note: "Need area and product to quote" };
+  const rate = rates[s.name.toLowerCase()] || (s.rate_per_sqft ? Number(s.rate_per_sqft) : null);
+  if (rate) {
+    const wastage = rates["wastage %"] || 0, transport = rates["transport per sq ft"] || 0;
+    const install = rates["installation per sq ft"] || 0, gst = rates["gst %"];
+    const orderArea = area * (1 + wastage / 100);
+    const material = orderArea * rate;
+    const subtotal = material + area * transport + area * install;
+    const total = subtotal * (1 + (gst || 0) / 100);
+    const parts = [`${Math.round(orderArea)} sq ft x Rs ${rate}` + (wastage ? ` (incl. ${wastage}% wastage)` : "")];
+    if (transport) parts.push(`transport Rs ${Math.round(area * transport).toLocaleString("en-IN")}`);
+    if (install) parts.push(`installation Rs ${Math.round(area * install).toLocaleString("en-IN")}`);
+    parts.push(gst ? `GST ${gst}%` : "+ GST");
+    return { area_sqft: area, order_area_sqft: Math.round(orderArea), series: s.name, rate, material: Math.round(material),
+      total: Math.round(total), gst_included: !!gst, note: "Rate card: " + parts.join(", ") };
+  }
+  if (s.website_range) {
+    const [lo, hi] = s.website_range;
+    return { area_sqft: area, series: s.name, rate_range: [lo, hi], total_range: [Math.round(area * lo), Math.round(area * hi)],
+      note: "Indicative, website range. Add your rate in the rate card" };
+  }
+  return { area_sqft: area, series: s.name, total: null, note: "Rate pending in the rate card" };
+}
+
+function normalizeCard(raw: any, st: Static, currentStage = "Enquiry", rates: Record<string, number> = {}) {
+  const card: any = {};
+  for (const [key, tmpl] of Object.entries(st.card_schema)) {
+    const v = raw?.[key];
+    if (tmpl && typeof tmpl === "object" && !Array.isArray(tmpl)) {
+      card[key] = {};
+      for (const k of Object.keys(tmpl)) card[key][k] = v && typeof v === "object" && !Array.isArray(v) ? (v[k] ?? null) : null;
+    } else if (Array.isArray(tmpl)) card[key] = Array.isArray(v) ? v : [];
+    else card[key] = typeof v === "string" ? v : "";
+  }
+  card.site.area_sqft = asNumber(card.site.area_sqft);
+  card.commercial.decision_maker = asBool(card.commercial.decision_maker);
+
+  const s = card.seriousness;
+  s.score = Math.max(0, Math.min(100, toInt(s.score) ?? 0));
+  let heat = String(s.heat || "").toLowerCase();
+  if (!HEATS.includes(heat)) heat = s.score >= 70 ? "hot" : s.score >= 40 ? "warm" : "cold";
+  s.heat = heat;
+  s.reasons = (Array.isArray(s.reasons) ? s.reasons : []).filter((r: any) => typeof r === "string" && r.trim());
+
+  card.suggested_stage = st.stages.includes(card.suggested_stage) ? card.suggested_stage : currentStage;
+  card.promises = card.promises
+    .filter((p: any) => p && typeof p === "object" && String(p.what || "").trim())
+    .map((p: any) => ({ by: p.by === "client" ? "client" : "us", what: String(p.what).trim(), due: dateOrNull(p.due) }));
+  card.questions = card.questions.filter((q: any) => q && typeof q === "object" && q.q);
+  card.objections = card.objections.filter((o: any) => o && typeof o === "object" && o.detail);
+  card.ask_next_call = card.ask_next_call.filter((a: any) => typeof a === "string" && a.trim()).slice(0, 6);
+  card.next_step.due = dateOrNull(card.next_step.due);
+  card.next_decision.by_when = dateOrNull(card.next_decision.by_when);
+
+  const nba = card.next_best_action;
+  const ch = String(nba.channel || "").toLowerCase();
+  nba.channel = CHANNELS.includes(ch) ? ch : "call";
+  nba.when = dateOrNull(nba.when);
+  for (const k of ["action", "say_this", "why"]) nba[k] = typeof nba[k] === "string" ? nba[k] : "";
+  if (!nba.action) {
+    nba.action = card.next_step.action || "";
+    nba.when = nba.when || card.next_step.due;
+  }
+  card.close_plan = card.close_plan.filter((c: any) => typeof c === "string" && c.trim()).slice(0, 5);
+  card.deal_risks = card.deal_risks.filter((r: any) => typeof r === "string" && r.trim()).slice(0, 4);
+  const wp = toInt(raw?.win_probability);
+  card.win_probability = wp === null ? null : Math.max(0, Math.min(100, wp));
+  card.quote = computeQuote(card, st, rates);
+  return card;
+}
+
+function mergeProfile(old: any, card: any, nowIso: string) {
+  const profile: any = { ...(old || {}) };
+  for (const section of ["client", "project", "site", "design_intent", "commercial", "product_match"]) {
+    const merged: any = { ...(profile[section] || {}) };
+    for (const [k, v] of Object.entries(card[section] || {})) {
+      if (v !== null && v !== "" && v !== "unknown" && !(Array.isArray(v) && v.length === 0)) merged[k] = v;
+    }
+    profile[section] = merged;
+  }
+  profile.next_decision = card.next_decision;
+  profile.updated = nowIso;
+  return profile;
+}
+
+const ACK_WORDS = new Set(("ok okay okk okkk k kk okie oki thanks thank you thanku thankyou thx ty tnx welcome noted done " +
+  "sure fine great good nice cool perfect received got it yes yeah yup ji haan han ha hmm hm acha accha achha theek " +
+  "thik hai h sir maam madam bhai dhanyavad dhanyawad shukriya mil gaya gya milgaya will do check and a the very much " +
+  "so too bye gn gm night morning regards jai hind ram radhe namaste namaskar").split(" "));
+
+function isAcknowledgement(text: string | null | undefined): boolean {
+  const t = (text || "").trim().toLowerCase();
+  if (!t) return true;
+  if (t.includes("?")) return false;
+  const words = t.match(/[a-z]+|[ऀ-ॿ]+/g) || [];
+  if (words.length === 0) return true;
+  return words.length <= 6 && words.every((w) => ACK_WORDS.has(w));
+}
+
+/** JSON written the way Python's json.dumps(ensure_ascii=False) writes it, so prompts match the office AI. */
+function pyJson(v: any): string {
+  if (v === null || v === undefined) return "null";
+  if (Array.isArray(v)) return "[" + v.map(pyJson).join(", ") + "]";
+  if (typeof v === "object") return "{" + Object.entries(v).map(([k, x]) => JSON.stringify(k) + ": " + pyJson(x)).join(", ") + "}";
+  return JSON.stringify(v);
+}
+
+const KIND_LABEL: Record<string, string> = { call: "phone call", voice_note: "salesperson voice note" };
+
+function buildCardPrompt(st: Static, transcript: string, kind: string, client: any, requirement: any,
+  history: any[], promises: any[], todayIso: string, weekday: string): [string, string] {
+  const system =
+    "You are a senior sales executive at UrbanClay, an Indian clay cladding company, and an expert in " +
+    "architecture and building materials. You write the sales note after every client conversation.\n" +
+    "Rules:\n" +
+    "- The conversation may be in Hindi, English or Hinglish. Understand all three. Write the note in English.\n" +
+    "- Only record what was actually said. If something was not said, leave it empty or null. Never invent " +
+    "budgets, areas, dates or names.\n" +
+    "- Recommend the best product from the catalogue below using the selection rules, and explain why " +
+    "in one sentence a client would understand.\n" +
+    "- Do not state prices. The system calculates the quote from the rate card.\n" +
+    "- Convert relative dates (kal, parso, next Friday) into real dates using today's date.\n" +
+    "- Score seriousness 0-100: budget known, timeline under 3 months, decision-maker on call, site ready, " +
+    "asked for samples or quote all raise it; only asking price, no project details, or going silent lower it.\n" +
+    "- Compare with the client file and note what changed since last time.\n" +
+    "- Then act as the sales head deciding how to WIN this order. Using the playbook and everything the client " +
+    "said, choose the single next_best_action that moves this deal closest to an order, with a date, the channel, " +
+    "and say_this: words the salesperson can use as-is, in the client's language style (Hinglish if they spoke " +
+    "Hinglish), answering their real concern. Never promise discounts, dates or services not in the client file " +
+    "or playbook. Lay out close_plan (steps left to the order), deal_risks, and win_probability 0-100.\n" +
+    `- suggested_stage must be one of: ${st.stages.join(", ")}.\n` +
+    "Reply with ONE JSON object in exactly this shape:\n" +
+    pyJson(st.card_schema) + "\n\n" + st.catalog_text + "\n\n" + st.playbook_text;
+  const past = history.map((h) => `- ${String(h.created_at || "").slice(0, 10)}: ${h.summary || ""}`).join("\n") || "none";
+  const open = promises.map((p) => `- ${p.by_party}: ${p.what} (due ${p.due_date ?? "None"})`).join("\n") || "none";
+  const user =
+    `Today: ${todayIso} (${weekday})\n` +
+    `Conversation type: ${KIND_LABEL[kind] || "WhatsApp chat"}\n` +
+    `Current stage: ${client?.stage || "Enquiry"}\n` +
+    `Known requirement so far: ${pyJson(requirement?.profile || {})}\n` +
+    `Earlier notes:\n${past}\n` +
+    `Open promises:\n${open}\n\n` +
+    `Transcript:\n${transcript}`;
+  return [system, user];
+}
+
+function buildReplyPrompt(st: Static, client: any, profile: any, messages: string[], promises: any[]): [string, string] {
+  const system =
+    "You are an UrbanClay salesperson replying on WhatsApp. Write ONE short, warm, professional reply " +
+    "(max 3 sentences) in the same language style the client used (Hindi, English or Hinglish in Latin script). " +
+    "Answer what they asked using only the client file and catalogue. Never invent prices, dates, stock or " +
+    "services: if you don't know, say you'll confirm and give a time. End with one clear next step.\n" +
+    "Decide first whether the messages need an answer at all: needs_reply is false when the client is only " +
+    "thanking, acknowledging, confirming, saying goodbye or sending something with nothing asked or pending; " +
+    "true when they ask, request, complain, share a requirement, or expect us to act.\n" +
+    'Reply as JSON: {"needs_reply": true, "question_summary": "what the client asked, in English, one line", ' +
+    '"reply": "..."}\n\n' + st.catalog_text + "\n\n" + st.playbook_text;
+  const open = promises.map((p) => `- ${p.by_party}: ${p.what} (due ${p.due_date ?? "None"})`).join("\n") || "none";
+  const user =
+    `Client: ${client?.name || "unknown"}, stage ${client?.stage}\n` +
+    `Client file: ${pyJson(profile || {})}\n` +
+    `Open promises:\n${open}\n\n` +
+    "Unanswered messages from the client:\n" + messages.map((m) => `- ${m}`).join("\n");
+  return [system, user];
+}
+
+function normalizePhone(p: string | null | undefined): string | null {
+  const d = (p || "").replace(/\D/g, "");
+  return d.length >= 10 ? d.slice(-10) : (d || null);
+}
+
+function noteText(c: any): string {
+  const q = c.quote || {};
+  let quote = q.note || "";
+  if (q.total) quote = `Rs ${q.total.toLocaleString("en-IN")} (${q.note})`;
+  else if (q.total_range) quote = `Rs ${q.total_range[0].toLocaleString("en-IN")} - ${q.total_range[1].toLocaleString("en-IN")} (${q.note})`;
+  const nba = c.next_best_action || {};
+  const parts = [
+    c.summary || "",
+    `Seriousness: ${c.seriousness.heat} ${c.seriousness.score} - ${c.seriousness.reasons.join("; ")}`,
+    `Product: ${c.product_match.series || ""} ${c.product_match.finish || ""} - ${c.product_match.reason || ""}`,
+    `Quote suggestion: ${quote}`,
+    nba.action ? `Next best action (${nba.channel}, ${nba.when || "asap"}): ${nba.action}` : "",
+    nba.say_this ? `Say this: ${nba.say_this}` : "",
+    c.close_plan?.length ? "Close plan: " + c.close_plan.join(" > ") : "",
+  ];
+  return parts.filter((p) => p.trim()).join("\n");
+}
+
+// ---------------------------------------------------------------- catalogue and playbook
+const st: Static = {"card_schema": {"client": {"name": "", "role": "homeowner|architect|builder|contractor|commercial|unknown", "company": "", "city": "", "source": ""}, "project": {"building_type": "", "surfaces": ["facade|columns|interior wall|floor|roof|ceiling|jali screen"], "project_stage": ""}, "site": {"area_sqft": "number or null", "wall_condition": "", "curves": "", "column_size": "", "exposure": ""}, "design_intent": {"look": "client's own words", "references": "", "colours_liked": "", "colours_disliked": ""}, "commercial": {"budget": "", "timeline": "", "decision_maker": "true|false|null", "competitors": "", "price_sensitivity": "low|medium|high|unknown"}, "questions": [{"q": "", "answered": "true|false"}], "objections": [{"type": "price|durability|maintenance|delivery|installation|other", "detail": "", "response": ""}], "promises": [{"by": "us|client", "what": "", "due": "YYYY-MM-DD or null"}], "product_match": {"category": "", "series": "", "finish": "", "reason": "", "alternative": ""}, "next_step": {"action": "", "owner": "us|client", "due": "YYYY-MM-DD or null"}, "next_decision": {"what": "", "by_when": "YYYY-MM-DD or null"}, "seriousness": {"heat": "hot|warm|cold", "score": "0-100", "reasons": [""], "changes_since_last": ""}, "suggested_stage": "one of the stages", "summary": "3-4 short lines in English", "ask_next_call": ["facts still missing or questions to ask next time"], "next_best_action": {"action": "the ONE move that gets this deal closest to an order", "channel": "call|whatsapp|visit|email", "when": "YYYY-MM-DD", "say_this": "2-3 sentences the salesperson can say or send, in the client's own language style", "why": "one line: why this move, now"}, "close_plan": ["remaining steps to the order, in order, max 5"], "deal_risks": ["what could lose this deal"], "win_probability": "0-100"}, "catalog_text": "Company: UrbanClay (claytile.in)\nClay Series catalogue:\n- Brick wall tiles: Interior and exterior wall cladding\n    * Precision Press Smooth, absorption 10-11%: finishes Red Slit Smooth, Deep Umber, Deep Red, Brown Clay, Sandstone Taupe\n    * Precision Press Textured: finishes Sandblast Face, Sandstone Cream, Textured Sandblast Red, Woodbark, Woodbark Texture Linear\n    * Handmade Single Tone, absorption 11-12%: finishes Light Grey, Teracotta Basic Red, Classic Rustic Red, Stock Buff, Orangish Red\n    * Handmade Wild Colors, absorption 10-12%: finishes Charcoal Blend, Dark Intense, Smoked Terracotta, Limestone Blend, Artisan Clay, Weathered Limestone, Burnt Sand Red, Davy Burgundy, OrangeRed, Soho Burnished, KilnShade\n    * Wirecut KilnEdge: finishes HeritageRed, SoftTone, Mineral Bloom, Suspicious Red, Brown Drag Face, Golden Yellow, Smoke Gray, RedCrown, Beige\n    * Handmade Linear, absorption 11-12%: finishes Raw Depth Linear, Antique Beige Linear, Naked Burnt Linear, Sun Burnt Linear, Sahara Linear\n- Flexible brick tiles: Curved walls, round columns, renovation over existing tile, high-rise (light weight) (3 mm thick, 6-8 kg per m2, bends around columns down to 30 cm radius, fixed with C2TE adhesive)\n    * Flexible Brick Tile: finishes MultiYellow, Classic DualTone, Crimson Yellow, Classic MultiTone, GrayStone, DualGray, ClassicRed, TeracottaRed\n- Exposed bricks: Load-bearing and exposed masonry (35-55 kg per m2, kiln-fired, at least 15 MPa)\n    * Elevation Bricks, absorption 10-12%: finishes HP-10 Structural, AirBrick II Ventilated, AirBrick Ventilated, Signature Extruded Classic\n- Custom collection: Feature walls and special shapes\n    * Capsule Brick, absorption 8-10%: finishes Capsule Brick, Arc Brick\n- Terracotta jali: Ventilation screens, privacy, boundary walls, courtyards, staircases, parking (Website claims 4-7 C cooling)\n    * Clay Breeze Blocks, absorption 14-15%: finishes Clay Amber, Clay Edan, Clay Star, Orco Clay, Clay Sapphire, Axis Grid, Floral\n- Terracotta facade panels: High-rise and commercial ventilated rainscreen facades, LEED and IGBC projects\n    * Facade Panel, absorption 4-5%: finishes Brown, Light Red, Dark Red\n- Ceiling tiles: Ceilings and decorative cladding\n    * Designer Clay Ceiling, absorption 13-14%: finishes Rope, HoneyComb, Diamond, Woven, Ornate, Floral, Flower, Intricate, Plain, KalpVriksh\n- Roof tiles: Roofing and exterior cladding\n    * Mangalore Pressed, absorption 13-14%: finishes Mangalore Roof Tile, Mangalore Roof Tile (Penta), Clay Roofing Tile\n- Floor tiles: Indoor and outdoor floors\n    * Pressed Floor Tile, absorption 12-13%: finishes Teracotta, Yellow Clay, Beige Clay, Brown Clay\n    * Hexagonal Clay Floor Tile: finishes Yellow Clay Hexagon, Clay Hexagonal Red, Brown Clay Hexagonal\nSelection rules:\n- Curved walls or round columns -> Flexible brick tiles.\n- Weight matters (high-rise, old building, over existing tiles) -> Flexible brick tiles, not wirecut.\n- Load-bearing wall -> Exposed bricks (Elevation Bricks).\n- Modern, industrial, sharp-edged look or tight budget -> Wirecut KilnEdge or Precision Press.\n- Rustic, luxury villa, resort, heritage, cafe feel -> Handmade series (natural variation).\n- Tall commercial facade, LEED or IGBC project -> Terracotta facade panels.\n- Privacy plus airflow, boundary wall, staircase, parking -> Terracotta jali.\n- Wet areas and heavy rain exposure -> lower water absorption first.\n- All systems are A1 fire rated.\n- With architects talk absorption, dead load, fire rating, detailing; with homeowners talk look, cost and upkeep.", "playbook_text": "UrbanClay sales playbook (how we win at each stage):\n- Enquiry: goal: Learn the project (surface, area, city, timeline, budget, who decides) in the first call. | winning move: Ask for wall photos or the elevation drawing on WhatsApp the same day; offer free samples. | follow up: Same day on WhatsApp, call next day if no reply.\n- Product selection: goal: Narrow to one product and two finishes. | winning move: Send 3 project photos of the recommended product in a similar building; offer samples of the two finishes. | follow up: Within 24 hours.\n- Rates: goal: Share the rate with the area so the client sees a real number, not a per-sq-ft price alone. | winning move: Give a rough total (area x rate) and compare life cost with paint or stone; push for samples. | follow up: Within 24 hours.\n- Samples: goal: Get samples into the client's hands and a finish chosen. | winning move: Free samples arrive in about 48 hours; call 2 days after delivery and ask which finish they liked and when they need it on site. | follow up: 2 days after delivery.\n- Site visit: goal: Confirm area, wall condition and installation needs; meet the decision-maker. | winning move: Book a date and time with the decision-maker present; measure and photograph the wall. | follow up: Send the quote within 24 hours of the visit.\n- Quote: goal: Get the quote accepted. | winning move: Send the formal quote the same day, walk the client through it on a call, and ask what would stop them from ordering this week. | follow up: Call 24 hours after sending; again at 3 days.\n- Negotiation: goal: Close without giving away margin. | winning move: Trade, don't discount - offer a better finish, faster delivery or a site visit instead. Any discount needs manager approval. | follow up: Within 24 hours; escalate to the manager if a discount is asked.\n- Terms and conditions: goal: Get the advance payment and a delivery date. | winning move: Send T&C and advance payment details; confirm delivery date and site contact. | follow up: Daily until the advance is received.\nAnswers to common objections (use only these facts):\n- price: Compare total life cost, not price per sq ft. Clay lasts 30 to 50+ years with little upkeep, while exterior paint needs repainting every few years.\n- stone: Clay cladding is lighter than natural stone and needs less structural support; flexible tiles weigh only 6-8 kg per m2.\n- durability: Kiln-fired clay is A1 fire rated; wirecut bricks are rated for 50+ years with low maintenance.\n- installation: Flexible tiles fix with standard C2TE tile adhesive over plaster, so any good tile mason can install them.\n- delay: Offer free samples now so the decision is ready when the site is.", "stages": ["Enquiry", "Product selection", "Rates", "Samples", "Site visit", "Quote", "Negotiation", "Terms and conditions", "Won", "Lost"], "series": [{"name": "Precision Press Smooth", "category": "Brick wall tiles", "website_range": [110, 130], "rate_per_sqft": null}, {"name": "Precision Press Textured", "category": "Brick wall tiles", "website_range": [140, 160], "rate_per_sqft": null}, {"name": "Handmade Single Tone", "category": "Brick wall tiles", "website_range": [175, 290], "rate_per_sqft": null}, {"name": "Handmade Wild Colors", "category": "Brick wall tiles", "website_range": [180, 230], "rate_per_sqft": null}, {"name": "Wirecut KilnEdge", "category": "Brick wall tiles", "website_range": [150, 195], "rate_per_sqft": null}, {"name": "Handmade Linear", "category": "Brick wall tiles", "website_range": null, "rate_per_sqft": null}, {"name": "Flexible Brick Tile", "category": "Flexible brick tiles", "website_range": [85, 150], "rate_per_sqft": null}, {"name": "Elevation Bricks", "category": "Exposed bricks", "website_range": [22, 29], "rate_per_sqft": null}, {"name": "Capsule Brick", "category": "Custom collection", "website_range": [28, 35], "rate_per_sqft": null}, {"name": "Clay Breeze Blocks", "category": "Terracotta jali", "website_range": [40, 90], "rate_per_sqft": null}, {"name": "Facade Panel", "category": "Terracotta facade panels", "website_range": [350, 800], "rate_per_sqft": null}, {"name": "Designer Clay Ceiling", "category": "Ceiling tiles", "website_range": [28, 35], "rate_per_sqft": null}, {"name": "Mangalore Pressed", "category": "Roof tiles", "website_range": [45, 50], "rate_per_sqft": null}, {"name": "Pressed Floor Tile", "category": "Floor tiles", "website_range": [70, 80], "rate_per_sqft": null}, {"name": "Hexagonal Clay Floor Tile", "category": "Floor tiles", "website_range": [50, 70], "rate_per_sqft": null}]};
+const env = (k: string, d = "") => Deno.env.get(k) ?? d;
+const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY") || env("SUPABASE_SECRET_KEY"),
+  { auth: { persistSession: false } });
+
+const GROQ_KEY = env("GROQ_API_KEY");
+const AI_BASE = env("AI_BASE_URL", "https://api.groq.com/openai/v1");
+const CARD_MODELS = env("LLM_MODELS", "openai/gpt-oss-120b,qwen/qwen3.8-27b").split(",").map((s) => s.trim()).filter(Boolean);
+const REPLY_MODELS = env("LLM_REPLY_MODELS", "openai/gpt-oss-20b,qwen/qwen3.8-27b").split(",").map((s) => s.trim()).filter(Boolean);
+const STT_MODEL = env("STT_MODEL", "whisper-large-v3");
+const REPLY_ALERT_MIN = Number(env("REPLY_ALERT_MINUTES", "30"));
+const OVERDUE_MIN = Number(env("OVERDUE_MINUTES", "120"));
+const WORK_START = Number(env("WORK_START_HOUR", "9")), WORK_END = Number(env("WORK_END_HOUR", "20"));
+const WORK_DAYS = env("WORK_DAYS", "1,2,3,4,5,6").split(",").map(Number); // JS: Sunday=0, Monday=1
+const STT_HINT = "UrbanClay call. Hindi aur English mix. Flexible brick tile, wirecut, handmade, jali, " +
+  "terracotta panel, facade, sq ft, rate, sample, site visit, quote.";
+
+// ---------------------------------------------------------------- time (India)
+const IST_MS = 5.5 * 3600 * 1000;
+const istNow = () => new Date(Date.now() + IST_MS);
+const todayIst = () => istNow().toISOString().slice(0, 10);
+const weekdayIst = () => ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][istNow().getUTCDay()];
+const isWorkTime = () => { const n = istNow(); return WORK_DAYS.includes(n.getUTCDay()) && n.getUTCHours() >= WORK_START && n.getUTCHours() < WORK_END; };
+const nowIso = () => new Date().toISOString();
+
+// ---------------------------------------------------------------- AI
+async function chat(system: string, user: string, models: string[], json = true): Promise<string> {
+  if (!GROQ_KEY) throw new Error("GROQ_API_KEY secret is not set");
+  let last = "no model";
+  for (const model of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let r: Response;
+      try {
+        r = await fetch(`${AI_BASE}/chat/completions`, {
+          method: "POST",
+          headers: { "Authorization": `Bearer ${GROQ_KEY}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ model, temperature: 0.2, messages: [{ role: "system", content: system }, { role: "user", content: user }],
+            ...(json ? { response_format: { type: "json_object" } } : {}) }),
+        });
+      } catch (e) { last = `${model}: ${e}`; break; }
+      const text = await r.text();
+      if (r.status === 429 && attempt === 0 && !/day/i.test(text)) {           // per-minute limit: wait once
+        await new Promise((ok) => setTimeout(ok, Math.min(Number(r.headers.get("retry-after") || 15), 20) * 1000));
+        continue;
+      }
+      if (!r.ok) { last = `${model}: error ${r.status}: ${text.slice(0, 200)}`; break; }
+      return JSON.parse(text).choices[0].message.content;
+    }
+    console.warn("AI model unavailable, trying next:", last);
+  }
+  throw new Error(last);
+}
+
+async function chatJson(system: string, user: string, models: string[]) {
+  try { return parseJson(await chat(system, user, models)); }
+  catch (e) {
+    if (!String(e).includes("did not return JSON")) throw e;
+    return parseJson(await chat(system + "\nReply with ONE valid JSON object only.", user, models));
+  }
+}
+
+async function transcribe(audio: Blob, name: string): Promise<string> {
+  const form = new FormData();
+  form.append("file", audio, name);
+  form.append("model", STT_MODEL);
+  form.append("prompt", STT_HINT);
+  form.append("response_format", "json");
+  const r = await fetch(`${AI_BASE}/audio/transcriptions`, { method: "POST", headers: { "Authorization": `Bearer ${GROQ_KEY}` }, body: form });
+  if (!r.ok) throw new Error(`Speech-to-text error ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  return (await r.json()).text || "";
+}
+
+// ---------------------------------------------------------------- database helpers
+async function q<T = any>(p: PromiseLike<{ data: T; error: any }>): Promise<T> {
+  const { data, error } = await p;
+  if (error) throw new Error(error.message || JSON.stringify(error));
+  return data;
+}
+
+async function rates(): Promise<Record<string, number>> {
+  const rows = await q<any[]>(db.from("rates").select("name,value"));
+  const out: Record<string, number> = {};
+  for (const r of rows || []) if (r.value !== null && r.value !== undefined) out[String(r.name).toLowerCase()] = Number(r.value);
+  return out;
+}
+
+async function getOrCreateClient(it: any) {
+  if (it.client_id) {
+    const c = await q<any[]>(db.from("clients").select("*").eq("id", it.client_id));
+    if (c.length) return c[0];
+  }
+  const phone = normalizePhone(it.phone);
+  if (phone) {
+    const c = await q<any[]>(db.from("clients").select("*").eq("phone", phone));
+    if (c.length) {
+      if (!c[0].name && it.contact_name) await q(db.from("clients").update({ name: it.contact_name }).eq("id", c[0].id));
+      return c[0];
+    }
+  } else if (it.contact_name) {
+    const c = await q<any[]>(db.from("clients").select("*").eq("name", it.contact_name).eq("owner_id", it.salesperson_id));
+    if (c.length) return c[0];
+  }
+  return (await q<any[]>(db.from("clients").insert({ phone, name: it.contact_name, owner_id: it.salesperson_id }).select()))[0];
+}
+
+async function analyse(it: any, client: any, text: string, kind: string) {
+  const req = (await q<any[]>(db.from("requirements").select("*").eq("client_id", client.id)))[0] ?? null;
+  const history = await q<any[]>(db.from("call_cards").select("summary,created_at").eq("client_id", client.id).order("created_at", { ascending: false }).limit(5));
+  const promises = await q<any[]>(db.from("promises").select("*").eq("client_id", client.id).eq("done", false));
+  const [system, user] = buildCardPrompt(st, text, kind, client, req, history, promises, todayIst(), weekdayIst());
+  const card = normalizeCard(await chatJson(system, user, CARD_MODELS), st, client.stage || "Enquiry", await rates());
+  const nba = card.next_best_action;
+  await q(db.from("call_cards").upsert({
+    interaction_id: it.id, client_id: client.id, salesperson_id: it.salesperson_id, card, summary: card.summary,
+    heat: card.seriousness.heat, score: card.seriousness.score,
+    next_action: nba.action || card.next_step.action, next_action_due: nba.when || card.next_step.due,
+    suggested_stage: card.suggested_stage,
+  }, { onConflict: "interaction_id" }));
+  await q(db.from("requirements").upsert({
+    client_id: client.id, profile: mergeProfile(req?.profile, card, nowIso()), ask_next: card.ask_next_call, updated_at: nowIso(),
+  }, { onConflict: "client_id" }));
+  if (card.promises.length) {
+    await q(db.from("promises").insert(card.promises.map((p: any) => ({
+      client_id: client.id, by_party: p.by, what: p.what, due_date: p.due, source_interaction: it.id }))));
+  }
+  const updates: any = { heat: card.seriousness.heat, lead_score: card.seriousness.score, last_contact_at: it.occurred_at, updated_at: nowIso() };
+  for (const [f, v] of [["name", card.client.name], ["client_type", card.client.role], ["city", card.client.city]]) {
+    if (v && v !== "unknown" && !client[f as string]) updates[f as string] = v;
+  }
+  await q(db.from("clients").update(updates).eq("id", client.id));
+}
+
+// ---------------------------------------------------------------- one interaction
+async function processNext(): Promise<string | null> {
+  const next = await q<any[]>(db.from("interactions").select("id").in("status", ["new", "uploaded"]).order("created_at").limit(1));
+  if (!next.length) return null;
+  const claimed = await q<any[]>(db.from("interactions").update({ status: "processing" }).eq("id", next[0].id).in("status", ["new", "uploaded"]).select());
+  if (!claimed.length) return "skipped";               // another run took it
+  const it = claimed[0];
+  try {
+    const client = await getOrCreateClient(it);
+    if (client.blocked) {                              // "Not a client": keep nothing
+      if (it.audio_path) await db.storage.from("inbox").remove([it.audio_path]);
+      await q(db.from("interactions").delete().eq("id", it.id));
+      return "blocked";
+    }
+    const patch: any = { client_id: client.id };
+    if (it.kind === "call" || it.kind === "voice_note") {
+      if (!it.audio_path) throw new Error("No audio uploaded");
+      const { data: audio, error } = await db.storage.from("inbox").download(it.audio_path);
+      if (error || !audio) throw new Error("Could not download recording: " + (error?.message ?? ""));
+      const text = await transcribe(audio, it.audio_path.split("/").pop() || "call.m4a");
+      if (!text.trim()) throw new Error("No speech found in the recording");
+      patch.transcript = text;
+      await analyse(it, client, text, it.kind);
+      await db.storage.from("inbox").remove([it.audio_path]);   // transcript kept; audio not stored
+      patch.audio_path = null;
+      patch.status = "ready";
+    } else if (it.kind === "wa_export") {
+      await analyse(it, client, it.body || "", it.kind);
+      patch.status = "ready";
+    } else {
+      await q(db.from("clients").update({ last_contact_at: it.occurred_at }).eq("id", client.id));
+      patch.status = "done";
+    }
+    await q(db.from("interactions").update(patch).eq("id", it.id));
+    return `${it.kind} ok`;
+  } catch (e) {
+    await db.from("interactions").update({ status: "failed", error: String(e).slice(0, 500) }).eq("id", it.id);
+    console.error("Failed", it.id, e);
+    return `${it.kind} failed`;
+  }
+}
+
+// ---------------------------------------------------------------- every minute
+async function applyConfirmed() {
+  const cards = await q<any[]>(db.from("call_cards").select("id,client_id,suggested_stage").eq("confirmed", true).is("zoho_synced_at", null).limit(20));
+  for (const c of cards) {
+    if (c.suggested_stage) await q(db.from("clients").update({ stage: c.suggested_stage, updated_at: nowIso() }).eq("id", c.client_id));
+    await q(db.from("call_cards").update({ zoho_synced_at: nowIso() }).eq("id", c.id));
+  }
+  return cards.length;
+}
+
+async function purgeBlocked() {
+  const blocked = (await q<any[]>(db.from("clients").select("id").eq("blocked", true))).map((c) => c.id);
+  if (!blocked.length) return;
+  await q(db.from("interactions").delete().in("client_id", blocked).in("kind", ["wa_message", "wa_reply"]));
+  await q(db.from("alerts").update({ status: "handled", updated_at: nowIso() }).in("client_id", blocked).neq("status", "handled"));
+}
+
+async function replyAlerts() {
+  const since = new Date(Date.now() - 3 * 86400_000).toISOString();
+  const msgs = await q<any[]>(db.from("interactions").select("*").eq("kind", "wa_message").eq("direction", "in")
+    .not("client_id", "is", null).gte("occurred_at", since).order("occurred_at"));
+  const blocked = new Set((await q<any[]>(db.from("clients").select("id").eq("blocked", true))).map((c) => c.id));
+  const byClient = new Map<string, any[]>();
+  for (const m of msgs) if (!blocked.has(m.client_id)) byClient.set(m.client_id, [...(byClient.get(m.client_id) || []), m]);
+  const now = new Date();
+  for (const [clientId, list] of byClient) {
+    const answers = await q<any[]>(db.from("interactions").select("occurred_at").eq("client_id", clientId).gte("occurred_at", since)
+      .in("kind", ["wa_reply", "call", "voice_note"]));
+    const handled = await q<any[]>(db.from("alerts").select("updated_at").eq("client_id", clientId).eq("status", "handled")
+      .in("kind", ["waiting_reply", "overdue"]).order("updated_at", { ascending: false }).limit(1));
+    const marks = [...answers.map((a) => Date.parse(a.occurred_at)), ...handled.map((h) => Date.parse(h.updated_at))];
+    const lastMark = marks.length ? Math.max(...marks) : 0;
+    const pending = list.filter((m) => Date.parse(m.occurred_at) > lastMark && !isAcknowledgement(m.body));
+    const existing = await q<any[]>(db.from("alerts").select("*").eq("client_id", clientId).in("kind", ["waiting_reply", "overdue"]).in("status", ["open", "snoozed"]));
+    const close = async () => { for (const a of existing) await q(db.from("alerts").update({ status: "handled", updated_at: nowIso() }).eq("id", a.id)); };
+    if (!pending.length) { await close(); continue; }
+    const first = Date.parse(pending[0].occurred_at);
+    const waited = (now.getTime() - first) / 60000;
+    if (waited < REPLY_ALERT_MIN || !isWorkTime()) continue;
+    const kind = waited >= OVERDUE_MIN ? "overdue" : "waiting_reply";
+    const alert = existing[0];
+    if (alert?.status === "snoozed" && alert.snoozed_until && Date.parse(alert.snoozed_until) > now.getTime()) continue;
+    const latest = Date.parse(pending[pending.length - 1].occurred_at);
+    const needsNew = !alert || !alert.suggested_reply || latest > Date.parse(alert.updated_at);
+    const values: any = { kind, status: "open", waiting_since: new Date(first).toISOString(), updated_at: nowIso() };
+    if (needsNew) {
+      const texts = pending.slice(-5).map((m) => m.body || "");
+      const client = (await q<any[]>(db.from("clients").select("*").eq("id", clientId)))[0];
+      const req = (await q<any[]>(db.from("requirements").select("profile").eq("client_id", clientId)))[0];
+      const promises = await q<any[]>(db.from("promises").select("*").eq("client_id", clientId).eq("done", false));
+      let out: any = {};
+      try { out = await chatJson(...buildReplyPrompt(st, client, req?.profile || {}, texts, promises), REPLY_MODELS); }
+      catch (e) { console.warn("Suggested reply failed", e); }
+      const asked = texts.some((t) => t.includes("?"));
+      if (out.needs_reply === false && !asked) {        // e.g. "Theek hai, kal site pe milte hain"
+        await close();
+        await q(db.from("alerts").insert({ client_id: clientId, salesperson_id: client.owner_id, kind: "waiting_reply",
+          status: "handled", question: "No reply needed: " + (out.question_summary || ""), updated_at: nowIso() }));
+        continue;
+      }
+      values.question = out.question_summary || texts.join(" / ").slice(0, 300);
+      values.suggested_reply = out.reply || null;
+    }
+    if (alert) {
+      if (needsNew || alert.kind !== kind || alert.status !== "open") await q(db.from("alerts").update(values).eq("id", alert.id));
+    } else {
+      const owner = (await q<any[]>(db.from("clients").select("owner_id").eq("id", clientId)))[0]?.owner_id;
+      await q(db.from("alerts").insert({ ...values, client_id: clientId, salesperson_id: owner || pending[pending.length - 1].salesperson_id }));
+    }
+  }
+}
+
+async function promiseAlerts() {
+  const today = todayIst();
+  const due = await q<any[]>(db.from("promises").select("*").eq("by_party", "us").eq("done", false).lte("due_date", today));
+  const byClient = new Map<string, any[]>();
+  for (const p of due) byClient.set(p.client_id, [...(byClient.get(p.client_id) || []), p]);
+  for (const [clientId, items] of byClient) {
+    const existing = await q<any[]>(db.from("alerts").select("id").eq("client_id", clientId).eq("kind", "promise_due").neq("status", "handled"));
+    const handledToday = await q<any[]>(db.from("alerts").select("id").eq("client_id", clientId).eq("kind", "promise_due").eq("status", "handled").gte("updated_at", today));
+    if (existing.length || handledToday.length) continue;
+    const owner = (await q<any[]>(db.from("clients").select("owner_id").eq("id", clientId)))[0]?.owner_id;
+    await q(db.from("alerts").insert({ client_id: clientId, kind: "promise_due", salesperson_id: owner, status: "open",
+      question: items.map((p) => p.what).join("; "), updated_at: nowIso() }));
+  }
+}
+
+async function health(fields: Record<string, unknown>) {
+  await db.from("health").upsert({ name: "cloud_ai", last_run: nowIso(), ...fields }, { onConflict: "name" });
+}
+
+// ---------------------------------------------------------------- entry point
+Deno.serve(async (req) => {
+  const started = Date.now();
+  let task = "tick";
+  try { task = (await req.json())?.task ?? "tick"; } catch { /* schedule may send no body */ }
+  const done: string[] = [];
+  const errors: string[] = [];
+  try {
+    // Process waiting calls/messages for up to ~100 s (the platform allows 150 s).
+    while (Date.now() - started < 100_000) {
+      const r = await processNext();
+      if (!r) break;
+      done.push(r);
+    }
+    if (task === "tick") {
+      for (const [name, fn] of [["confirm", applyConfirmed], ["blocked", purgeBlocked], ["replies", replyAlerts], ["promises", promiseAlerts]] as const) {
+        try { await fn(); } catch (e) { errors.push(`${name}: ${String(e).slice(0, 200)}`); }
+      }
+    }
+    await health({ last_ok: nowIso(), last_error: errors.join(" | ") || null, processed: done.length,
+      ai_ready: !!GROQ_KEY });
+  } catch (e) {
+    errors.push(String(e).slice(0, 300));
+    await health({ last_error: errors.join(" | ") });
+  }
+  return new Response(JSON.stringify({ task, done, errors }), { headers: { "Content-Type": "application/json" } });
+});
