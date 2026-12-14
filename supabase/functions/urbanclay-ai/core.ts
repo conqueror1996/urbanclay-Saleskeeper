@@ -181,6 +181,17 @@ export function pickProducts(rows: Product[], text: string, profile: any, max = 
   return scored.slice(0, max).map((x) => x.r);
 }
 
+const spaced = (t: string | null | undefined) => (t || "").replace(/([a-z])([A-Z])/g, "$1 $2");
+
+/** Every colour / finish name -> its product, so "Heritage Red" or "Woodbark" maps to the right series. */
+export function colourIndex(rows: Product[]): string {
+  return rows.filter((r) => r.active !== false && r.finishes).map((r) => {
+    const names = spaced(r.finishes).replace(/[;:]/g, ",").split(",").map((x) => x.replace(/^\s*(Drag Face)\s*/i, "").trim())
+      .filter(Boolean);
+    return `- ${names.join(", ")} => ${r.series}`;
+  }).join("\n");
+}
+
 function guideLine(g: Guide): string {
   return `- ${g.place}: use ${g.use_products || "none of our products"}` + (g.avoid_products ? `; NOT ${g.avoid_products}` : "") + ".";
 }
@@ -203,7 +214,7 @@ export function productDetail(r: Product): string {
     r.what_it_is,
     f("Size (mm)", r.size_mm), f("Thickness (mm)", r.thickness_mm), f("Weight (kg/m2)", r.weight_kg_m2),
     f("Pieces per sq ft", r.pieces_per_sqft), f("Water absorption", r.water_absorption), f("Firing temperature (C)", r.firing_c),
-    `Price: ${priceText(r)}`, f("Colours / finishes", r.finishes), f("Best for", r.best_for), f("Do not use for", r.avoid_for),
+    `Price: ${priceText(r)}`, f("Colours / finishes", spaced(r.finishes)), f("Best for", r.best_for), f("Do not use for", r.avoid_for),
     f("Installation", r.installation), f("Maintenance", r.maintenance), f("Why clients buy it", r.selling_points),
     f("Compared with others", r.compare_with), r.faq ? `Known answers: ${r.faq}` : null,
   ].filter(Boolean).join("\n");
@@ -228,6 +239,7 @@ export function knowledgeText(st: Static, rows: Product[], text: string, profile
     places.length ? "\nWHERE TO USE WHAT for the places in this conversation (follow this when matching products to places):\n" +
       places.map((g) => guideLine(g) + (g.note ? " " + g.note : "")).join("\n") : "",
     others.length ? "\nWhere to use what, other places:\n" + others.map(guideLine).join("\n") : "",
+    "\nCOLOUR / FINISH NAME -> PRODUCT (a client naming a colour means that product):\n" + colourIndex(active),
     companyFacts ? "\n" + companyFacts : "",
     "\n" + rules,
   ].filter(Boolean).join("\n");
