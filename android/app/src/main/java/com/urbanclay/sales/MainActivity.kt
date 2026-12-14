@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (Api(this).loggedIn) Jobs.syncNow(this)
+        if (Api(this).loggedIn) { Jobs.syncNow(this); LiveService.start(this) }
     }
 
     /** Reads the chat text from WhatsApp's "Export chat" share. Returns (text, title) or null. */
@@ -107,6 +107,7 @@ fun AppRoot(activity: MainActivity, incoming: Intent?, consumed: () -> Unit) {
         when (i.getStringExtra("open")) {
             "waiting" -> stack.add(Screen.Waiting)
             "client" -> i.getStringExtra("client_id")?.takeIf { it.isNotBlank() }?.let { stack.add(Screen.Client(it)) }
+            "card" -> i.getStringExtra("card_id")?.takeIf { it.isNotBlank() }?.let { stack.add(Screen.Card(it)) }
         }
         consumed()
     }
@@ -116,6 +117,7 @@ fun AppRoot(activity: MainActivity, incoming: Intent?, consumed: () -> Unit) {
             LoginScreen(api) {
                 loggedIn = true
                 CallSync.setBaselineIfNeeded(activity)
+                LiveService.start(activity)
                 if (!setupComplete(activity)) stack.add(Screen.Setup)
             }
             return@Box
@@ -127,7 +129,7 @@ fun AppRoot(activity: MainActivity, incoming: Intent?, consumed: () -> Unit) {
             is Screen.Client -> ClientScreen(api, s.id, nav)
             Screen.Waiting -> WaitingScreen(api, nav)
             Screen.Voice -> VoiceScreen(api, nav) { then -> activity.askPermissions(listOf(Manifest.permission.RECORD_AUDIO), then) }
-            Screen.Setup -> SetupScreen(activity, api, nav) { api.logout(); loggedIn = false; stack.clear(); stack.add(Screen.Home) }
+            Screen.Setup -> SetupScreen(activity, api, nav) { LiveService.stop(activity); api.logout(); loggedIn = false; stack.clear(); stack.add(Screen.Home) }
             is Screen.Import -> ImportScreen(api, s.text, s.title, nav)
         }
     }
@@ -135,6 +137,7 @@ fun AppRoot(activity: MainActivity, incoming: Intent?, consumed: () -> Unit) {
 
 fun phonePermissions(): List<String> = buildList {
     add(Manifest.permission.READ_CALL_LOG)
+    add(Manifest.permission.READ_PHONE_STATE)
     add(Manifest.permission.READ_CONTACTS)
     add(CallSync.audioPermission())
     add(Manifest.permission.RECORD_AUDIO)
@@ -168,7 +171,7 @@ fun SetupScreen(activity: MainActivity, api: Api, nav: Nav, onLogout: () -> Unit
             }
             Step("2. Allow calls, contacts, audio, mic and notifications", permsOk,
                 "Lets the app find each call recording and show alerts.") {
-                activity.askPermissions(phonePermissions()) { tick++ }
+                activity.askPermissions(phonePermissions()) { tick++; LiveService.start(activity) }
             }
             Step("3. Allow WhatsApp message capture", listenerOk,
                 "Settings opens: turn on \"UrbanClay Sales\" under Notification access. " +

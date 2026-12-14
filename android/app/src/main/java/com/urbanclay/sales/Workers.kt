@@ -77,6 +77,25 @@ object Notifier {
         ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
     }
 
+    fun showCallCard(ctx: Context, api: Api, cardId: String) {
+        if (cardId.isBlank()) return
+        val c = api.get("call_cards?select=id,next_action,heat,score,clients(name,phone)&id=eq.$cardId").objects().firstOrNull() ?: return
+        val who = c.obj("clients").str("name").ifBlank { c.obj("clients").str("phone").ifBlank { "your client" } }
+        val heat = c.str("heat").replaceFirstChar { it.uppercase() }
+        val open = Intent(ctx, MainActivity::class.java).putExtra("open", "card").putExtra("card_id", cardId)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pi = PendingIntent.getActivity(ctx, cardId.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val n = NotificationCompat.Builder(ctx, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification).setColor(0xFFB4532A.toInt())
+            .setContentTitle("Call card ready: $who" + if (heat.isNotBlank()) " ($heat ${c.optInt("score")})" else "")
+            .setContentText("Next: ${c.str("next_action").ifBlank { "open to review" }}")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("Next: ${c.str("next_action")}"))
+            .setContentIntent(pi).setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_HIGH).build()
+        val canPost = android.os.Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (canPost) try { NotificationManagerCompat.from(ctx).notify(cardId.hashCode(), n) } catch (_: SecurityException) { }
+    }
+
     fun showNewAlerts(ctx: Context, api: Api, uid: String) {
         val prefs = ctx.getSharedPreferences("alerts", Context.MODE_PRIVATE)
         val lastSeen = prefs.getString("last_seen", "1970-01-01T00:00:00Z")!!

@@ -45,6 +45,17 @@ class Api(context: Context) {
             .apply()
     }
 
+    /** A valid access token for the live connection, refreshed if it expires within 10 minutes. */
+    fun freshAccessToken(): String {
+        val token = prefs.getString("access", null) ?: throw ApiException(401, "Not signed in")
+        val exp = try {
+            val part = token.split(".")[1]
+            JSONObject(String(android.util.Base64.decode(part, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING))).optLong("exp")
+        } catch (e: Exception) { 0L }
+        if (exp - System.currentTimeMillis() / 1000 < 600 && !refresh()) throw ApiException(401, "Sign-in expired")
+        return prefs.getString("access", null)!!
+    }
+
     @Synchronized
     private fun refresh(): Boolean {
         val token = prefs.getString("refresh", null) ?: return false
