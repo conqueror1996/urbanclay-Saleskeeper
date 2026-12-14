@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 import requests
 import sys
@@ -59,6 +60,26 @@ def check_setup() -> None:
         sys.exit(f"Missing in worker/.env: {', '.join(missing)}. See README step 4.")
 
 
+def cloud_is_active(db) -> bool:
+    """True when the Supabase cloud AI ran in the last 3 minutes with its AI key set.
+    Then this Mac stays in standby so a call is never handled twice."""
+    if (config.env("WORKER_MODE", "auto") or "auto").lower() == "on":
+        return False
+    try:
+        rows = db.select("health", {"name": "eq.cloud_ai"}, limit=1)
+    except Exception:
+        return False
+    if not rows or not rows[0].get("ai_ready") or not rows[0].get("last_run"):
+        return False
+    try:   # works on older Python too (any number of second decimals)
+        stamp = re.sub(r"\.\d+", "", rows[0]["last_run"].replace("Z", "+00:00").replace(" ", "T"))
+        stamp = re.sub(r"([+-]\d\d)$", r"\1:00", stamp)
+        last = datetime.fromisoformat(stamp)
+    except ValueError:
+        return False
+    return (datetime.now(last.tzinfo) - last).total_seconds() < 180
+
+
 def main() -> None:
     check_setup()
     db, llm = Supabase(), LLM()
@@ -78,10 +99,17 @@ def main() -> None:
     last_alert_check = 0.0
     last_status = 0.0
     last_backup_day = None
+    cloud, last_cloud_check = False, 0.0
     while True:
         jobs: list = []
         try:
-            jobs = db.select("interactions", {"status": "in.(new,uploaded)", "order": "created_at.asc"}, limit=5)
+            if time.time() - last_cloud_check > 60:
+                now_cloud = cloud_is_active(db)
+                if now_cloud != cloud:
+                    log.info("Cloud AI is %s: this Mac is now %s", "running" if now_cloud else "not running",
+                             "on standby" if now_cloud else "handling calls")
+                cloud, last_cloud_check = now_cloud, time.time()
+            jobs = [] if cloud else db.select("interactions", {"status": "in.(new,uploaded)", "order": "created_at.asc"}, limit=5)
             for it in jobs:
                 try:
                     process_interaction(db, llm, transcribe, it)
@@ -91,7 +119,7 @@ def main() -> None:
                     db.update("interactions", {"id": f"eq.{it['id']}"}, {"status": "failed", "error": str(e)[:500]})
 
             try:
-                n = apply_confirmed(db, zoho_client)
+                n = 0 if cloud else apply_confirmed(db, zoho_client)
                 if n:
                     log.info("Applied %d confirmed call card(s)", n)
             except Exception:
@@ -103,11 +131,12 @@ def main() -> None:
                     sync_team(db)
                 except Exception:
                     log.warning("Could not apply team.txt")
-                purged = purge_blocked(db)
-                if purged:
-                    log.info("Deleted %d message(s) from people marked 'Not a client'", purged)
-                check_reply_alerts(db, llm, now)
-                check_promise_alerts(db, now)
+                if not cloud:
+                    purged = purge_blocked(db)
+                    if purged:
+                        log.info("Deleted %d message(s) from people marked 'Not a client'", purged)
+                    check_reply_alerts(db, llm, now)
+                    check_promise_alerts(db, now)
                 last_alert_check = time.time()
 
             if time.time() - last_status > 300:

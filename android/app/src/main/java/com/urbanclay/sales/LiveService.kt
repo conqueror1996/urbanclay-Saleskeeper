@@ -176,11 +176,11 @@ class LiveService : Service() {
     }
 
     companion object {
-        const val CHANNEL = "live"
+        const val CHANNEL = "live_status"
         const val NOTIFICATION_ID = 7001
 
         fun createChannel(ctx: Context) {
-            val ch = NotificationChannel(CHANNEL, "Background status", NotificationManager.IMPORTANCE_MIN)
+            val ch = NotificationChannel(CHANNEL, "Background status", NotificationManager.IMPORTANCE_LOW)
             ch.description = "Shows that UrbanClay Sales is saving calls and watching for messages"
             ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
         }

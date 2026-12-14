@@ -61,13 +61,18 @@ object CallSync {
             val type = call[3] as Int
             val name = call[4] as String?
             val end = start + durSec * 1000
-            if (durSec < MIN_CALL_SECONDS) { cursor = start; continue }
+            val who = name ?: number ?: "unknown"
+            if (durSec < MIN_CALL_SECONDS) { note(ctx, start, "$who: skipped, shorter than $MIN_CALL_SECONDS seconds"); cursor = start; continue }
             // Privacy: personal calls (saved contacts who aren't clients, or "Not a client") are never uploaded
-            if (!Privacy.shouldSaveCall(ctx, number)) { cursor = start; continue }
+            if (!Privacy.shouldSaveCall(ctx, number)) {
+                note(ctx, start, "$who: skipped, personal contact (turn on \"Business phone\" in Setup to record all calls)")
+                cursor = start; continue
+            }
 
             val rec = findRecording(ctx, start, end, durSec, Phone.normalize(number))
             if (rec == null) {
                 if (System.currentTimeMillis() - end < WAIT_FOR_RECORDING_MS) break   // recorder may still be saving
+                note(ctx, start, "$who: no call recording found. Is auto-record on in the Phone app?")
                 cursor = start; continue                                              // no recording for this call
             }
             val ext = rec.name.substringAfterLast('.', "m4a").lowercase()
@@ -87,12 +92,26 @@ object CallSync {
                     .put("occurred_at", Instant.ofEpochMilli(start).toString())
                     .put("status", "uploaded"))
                 uploaded++
+                note(ctx, start, "$who: uploaded, call note coming in about a minute")
             }
             cursor = start
             prefs.edit().putLong("last_call_ms", cursor).apply()
         }
         prefs.edit().putLong("last_call_ms", cursor).apply()
         return uploaded
+    }
+
+    /** What happened to the most recent call, shown on the Setup screen. */
+    private fun note(ctx: Context, start: Long, text: String) {
+        val p = ctx.getSharedPreferences("sync", Context.MODE_PRIVATE)
+        if (start >= p.getLong("last_note_ms", 0L)) p.edit().putLong("last_note_ms", start).putString("last_note", text).apply()
+    }
+
+    fun lastCallNote(ctx: Context): String? {
+        val p = ctx.getSharedPreferences("sync", Context.MODE_PRIVATE)
+        val text = p.getString("last_note", null) ?: return null
+        val t = java.text.SimpleDateFormat("d MMM, h:mm a", java.util.Locale.ENGLISH).format(java.util.Date(p.getLong("last_note_ms", 0L)))
+        return "$t · $text"
     }
 
     private fun findRecording(ctx: Context, start: Long, end: Long, durSec: Long, phone: String?): Rec? {

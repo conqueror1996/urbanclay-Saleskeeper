@@ -28,6 +28,10 @@ object Privacy {
 
     private fun key(name: String) = name.trim().lowercase()
 
+    /** Business phone: every call and chat is saved, including saved contacts (except "Not a client"). */
+    fun isBusinessPhone(ctx: Context): Boolean = prefs(ctx).getBoolean("business_phone", false)
+    fun setBusinessPhone(ctx: Context, on: Boolean) { prefs(ctx).edit().putBoolean("business_phone", on).apply() }
+
     /** Downloads this salesperson's client list (phones and names) so the decision works offline. */
     fun refresh(ctx: Context, api: Api) {
         val uid = api.userId ?: return
@@ -71,6 +75,7 @@ object Privacy {
         }
         val phone = Phone.lookupByName(ctx, sender)                  // saved contact: only if a client
         if (isBlocked(ctx, phone, sender)) return Decision.Skip
+        if (isBusinessPhone(ctx)) return Decision.Save(phone, sender)
         return if (isClient(ctx, phone, sender)) Decision.Save(phone, sender) else Decision.Skip
     }
 
@@ -78,7 +83,7 @@ object Privacy {
     fun shouldSaveCall(ctx: Context, rawNumber: String?): Boolean {
         val phone = Phone.normalize(rawNumber) ?: return false
         if (isBlocked(ctx, phone, null)) return false
-        if (isClient(ctx, phone, null)) return true
+        if (isClient(ctx, phone, null) || isBusinessPhone(ctx)) return true
         return !isSavedContact(ctx, phone)
     }
 

@@ -23,6 +23,9 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.material3.Switch
+import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -182,6 +185,20 @@ fun SetupScreen(activity: MainActivity, api: Api, nav: Nav, onLogout: () -> Unit
             Step("4. Keep the app running in the background", false,
                 "Settings opens: set battery to \"Unrestricted\" / \"Don't optimise\" for UrbanClay Sales.") {
                 activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}")))
+            }
+            var business by remember { mutableStateOf(Privacy.isBusinessPhone(ctx)) }
+            Section("5. This is a business phone", accent = false) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (business) "On: every call and WhatsApp chat is saved, including saved contacts. " +
+                            "Tap \"Not a client\" on anyone personal to exclude them."
+                        else "Off: saved contacts who are not clients (family, friends) are skipped.",
+                        fontSize = 13.sp, color = Ink, modifier = Modifier.weight(1f))
+                    Switch(checked = business, onCheckedChange = { business = it; Privacy.setBusinessPhone(ctx, it); Jobs.syncNow(ctx) })
+                }
+            }
+            val lastCall = remember(tick) { CallSync.lastCallNote(ctx) }
+            Section("Last call", accent = false) {
+                Text(lastCall ?: "No call checked yet.", fontSize = 13.sp, color = Ink)
             }
             Text("Signed in as ${api.email ?: ""}", fontSize = 13.sp, color = Quiet, modifier = Modifier.padding(top = 12.dp))
             SecondaryButton("Sign out") { onLogout() }
