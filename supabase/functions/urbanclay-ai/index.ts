@@ -281,6 +281,11 @@ Deno.serve(async (req) => {
   try { task = (await req.json())?.task ?? "tick"; } catch { /* schedule may send no body */ }
   const done: string[] = [];
   const errors: string[] = [];
+  if (!GROQ_KEY) {
+    // Until the AI key is added, leave every call untouched (the office Mac keeps handling them).
+    await health({ last_ok: nowIso(), last_error: "Waiting for GROQ_API_KEY secret", processed: 0, ai_ready: false });
+    return new Response(JSON.stringify({ task, done, errors: ["GROQ_API_KEY not set"] }), { headers: { "Content-Type": "application/json" } });
+  }
   try {
     // Process waiting calls/messages for up to ~100 s (the platform allows 150 s).
     while (Date.now() - started < 100_000) {
