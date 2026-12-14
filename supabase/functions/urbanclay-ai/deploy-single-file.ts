@@ -318,7 +318,19 @@ function buildBrief(old: any, card: any, profile: any, nowIso: string, source: s
     colours_disliked: profile?.design_intent?.colours_disliked || "",
   };
   const missing = missingFacts(profile);
-  const extra = (card.ask_next_call || []).filter((a: string) => !missing.some((m) => sameQuestion(m, a)));
+  const topics: [string, RegExp][] = [["surface", /surface|where will|which wall|elevation|location of/i], ["area", /area|sq ?ft|size of (the )?wall|measure/i],
+    ["city", /city|deliver(y)? (location|address)|site address/i], ["look", /colou?r|look|finish|shade|reference|photo/i],
+    ["wall", /wall condition|plaster|existing tile|substrate|surface prep/i], ["timeline", /timeline|when do|on site|schedule|by when/i],
+    ["budget", /budget/i], ["decision", /decision|decide|decision.?maker/i], ["role", /homeowner|architect|builder|contractor/i]];
+  const topicOf = (t: string) => topics.find(([, re]) => re.test(t))?.[0];
+  const covered = new Set(missing.map(topicOf).filter(Boolean));
+  const extra: string[] = [];
+  for (const a of card.ask_next_call || []) {
+    const t = topicOf(a);
+    if (missing.some((m) => sameQuestion(m, a)) || (t && covered.has(t))) continue;
+    if (t) covered.add(t);
+    extra.push(a);
+  }
   b.to_ask = [...missing, ...extra].slice(0, 8);
   b.client_wants = card.client_wants || old?.client_wants || "";
   const nba = card.next_best_action || {};
