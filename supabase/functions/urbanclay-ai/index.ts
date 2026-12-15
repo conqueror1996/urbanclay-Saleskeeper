@@ -23,8 +23,21 @@ const REPLY_ALERT_MIN = Number(env("REPLY_ALERT_MINUTES", "30"));
 const OVERDUE_MIN = Number(env("OVERDUE_MINUTES", "120"));
 const WORK_START = Number(env("WORK_START_HOUR", "9")), WORK_END = Number(env("WORK_END_HOUR", "20"));
 const WORK_DAYS = env("WORK_DAYS", "1,2,3,4,5,6").split(",").map(Number); // JS: Sunday=0, Monday=1
-const STT_HINT = "UrbanClay call. Hindi aur English mix. Flexible brick tile, wirecut, handmade, jali, " +
-  "terracotta panel, facade, sq ft, rate, sample, site visit, quote.";
+// Short, natural sentence. The old word-list hint was being copied into transcripts of silent/short
+// calls ("Flexible brick tile, wirecut, handmade, jali, terracotta panel, site visit, quote").
+const STT_HINT = "UrbanClay ke saath call: brick tile, jaali, terracotta ka sample aur rate.";
+const LEAKED_HINTS = [
+  /UrbanClay call\.?/gi, /Hindi aur English mix\.?/gi,
+  /Flexible brick tile,? wirecut,? handmade,? jali,? terracotta panel,?( facade,? sq ft,? rate,? sample,?)? site visit,? quote\.?/gi,
+  /UrbanClay ke saath call: brick tile, jaali, terracotta ka sample aur rate\.?/gi,
+];
+const stripHint = (t: string) => LEAKED_HINTS.reduce((x, re) => x.replace(re, " "), t).replace(/\s{2,}/g, " ").trim();
+// Whisper often writes Hindi speech in Urdu script; those transcripts are redone forced to Hindi.
+const mostlyUrduScript = (t: string) => {
+  const ar = (t.match(/[\u0600-\u06FF]/g) || []).length;
+  const letters = (t.match(/[\p{L}]/gu) || []).length;
+  return letters > 20 && ar / letters > 0.3;
+};
 
 // ---------------------------------------------------------------- time (India)
 const IST_MS = 5.5 * 3600 * 1000;
@@ -70,15 +83,24 @@ async function chatJson(system: string, user: string, models: string[]) {
   }
 }
 
-async function transcribe(audio: Blob, name: string): Promise<string> {
+async function transcribeOnce(audio: Blob, name: string, language?: string): Promise<string> {
   const form = new FormData();
   form.append("file", audio, name);
   form.append("model", STT_MODEL);
   form.append("prompt", STT_HINT);
   form.append("response_format", "json");
+  form.append("temperature", "0");
+  if (language) form.append("language", language);
   const r = await fetch(`${AI_BASE}/audio/transcriptions`, { method: "POST", headers: { "Authorization": `Bearer ${GROQ_KEY}` }, body: form });
   if (!r.ok) throw new Error(`Speech-to-text error ${r.status}: ${(await r.text()).slice(0, 200)}`);
-  return (await r.json()).text || "";
+  return stripHint((await r.json()).text || "");
+}
+
+async function transcribe(audio: Blob, name: string): Promise<string> {
+  const first = await transcribeOnce(audio, name);
+  if (!mostlyUrduScript(first)) return first;
+  try { return await transcribeOnce(audio, name, "hi"); }
+  catch (e) { console.warn("Hindi re-transcription failed, keeping first result", e); return first; }
 }
 
 // ---------------------------------------------------------------- database helpers
