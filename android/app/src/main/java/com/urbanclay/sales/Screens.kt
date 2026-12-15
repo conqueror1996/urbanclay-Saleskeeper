@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -59,6 +60,7 @@ import java.time.LocalDate
 
 sealed class Screen {
     data object Home : Screen()
+    data object Clients : Screen()
     data class Card(val id: String) : Screen()
     data class Client(val id: String) : Screen()
     data object Waiting : Screen()
@@ -104,81 +106,167 @@ fun LoginScreen(api: Api, onDone: () -> Unit) {
     }
 }
 
-// ------------------------------------------------------------------ Home
+// ------------------------------------------------------------------ Today
+fun heatColor(heat: String): Color = when (heat) { "hot" -> Danger; "warm" -> Amber; else -> Color(0xFF8E8E93) }
+
+fun timeLabel(iso: String): String {
+    val t = parseInstant(iso) ?: return ""
+    val z = t.atZone(java.time.ZoneId.systemDefault())
+    return if (z.toLocalDate() == LocalDate.now()) z.format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.ENGLISH))
+    else z.format(java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.ENGLISH))
+}
+
+fun clientName(c: JSONObject): String = c.str("name").ifBlank { c.str("phone").ifBlank { "Unknown" } }
+
+/** Mark an alert handled (and log a WhatsApp reply when one was sent). */
+fun handleAlert(api: Api, a: JSONObject, replyText: String? = null) {
+    api.update("alerts", "id=eq.${a.str("id")}", JSONObject().put("status", "handled").put("updated_at", Instant.now().toString()))
+    if (replyText != null) {
+        val phone = a.obj("clients").str("phone")
+        api.insert("interactions", JSONObject().put("salesperson_id", api.userId).put("client_id", a.str("client_id"))
+            .put("kind", "wa_reply").put("direction", "out").put("phone", phone.ifBlank { null } ?: JSONObject.NULL)
+            .put("body", replyText).put("occurred_at", Instant.now().toString()).put("status", "done"))
+    }
+}
+
 @Composable
 fun HomeScreen(api: Api, nav: Nav) {
     val ctx = LocalContext.current
     val uid = api.userId ?: ""
     var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) { while (true) { delay(30_000); tick++ } }
-    var adding by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { Jobs.syncNow(ctx); while (true) { delay(30_000); tick++ } }
+    val scope = rememberCoroutineScope()
     val data by load(tick) {
         runCatching { Privacy.refresh(ctx, api) }
         if (api.get("team?select=id&id=eq.$uid").length() == 0) throw NotOnTeam()
-        val today = Api.enc(todayStartIso())
-        val calls = api.get("interactions?select=id&kind=eq.call&salesperson_id=eq.$uid&occurred_at=gte.$today").length()
-        val hot = api.get("clients?select=id&heat=eq.hot&owner_id=eq.$uid").length()
-        val due = api.get("promises?select=id,clients!inner(owner_id)&done=eq.false&by_party=eq.us" +
-            "&due_date=lte.${LocalDate.now()}&clients.owner_id=eq.$uid").length()
-        val waiting = api.get("alerts?select=*,clients(name,phone)&status=eq.open&salesperson_id=eq.$uid" +
-            "&kind=in.(waiting_reply,overdue)&order=waiting_since.asc").objects()
+        val alerts = api.get("alerts?select=*,clients(name,phone)&status=eq.open&salesperson_id=eq.$uid" +
+            "&order=waiting_since.asc.nullslast").objects()
         val busy = api.get("interactions?select=id&salesperson_id=eq.$uid&status=in.(new,uploaded,processing)" +
-            "&kind=in.(call,voice_note,wa_export)").length()
-        val cards = api.get("call_cards?select=*,clients(name,phone)&salesperson_id=eq.$uid" +
-            "&order=created_at.desc&limit=30").objects()
-        listOf(calls, hot, due, waiting, busy, cards)
+            "&kind=in.(call,voice_note,wa_export,web_lead)").length()
+        val cards = api.get("call_cards?select=id,summary,created_at,heat,card,client_id,clients(name,phone)" +
+            "&salesperson_id=eq.$uid&order=created_at.desc&limit=20").objects()
+        Triple(alerts, busy, cards)
+    }
+    fun act(a: JSONObject, reply: String? = null) {
+        scope.launch { withContext(Dispatchers.IO) { runCatching { handleAlert(api, a, reply) } }; tick++ }
     }
 
-    Column(pageModifier) {
-        if (adding) AddClientDialog(api, onDone = { adding = false; tick++ })
-        Header("UrbanClay Sales", api.email) {
-            IconButton(onClick = { adding = true }) { Icon(Icons.Filled.Add, "Add client", tint = Ink) }
-            IconButton(onClick = { Jobs.syncNow(ctx); tick++ }) { Icon(Icons.Filled.Refresh, "Sync now", tint = Ink) }
-            IconButton(onClick = { nav.go(Screen.Setup) }) { Icon(Icons.Filled.Settings, "Setup", tint = Ink) }
-        }
-        val r = data
-        if (r == null) { Loading(); return@Column }
-        if (r.exceptionOrNull() is NotOnTeam) {
-            Section("Not linked to the team yet", accent = true) {
-                Text("You're signed in as ${api.email ?: ""}, but this login isn't on the UrbanClay sales team, " +
-                    "so calls and messages can't be saved yet. Ask your manager to add your email to the team list. " +
-                    "This screen updates by itself once you're added.", fontSize = 14.sp, color = Ink, lineHeight = 20.sp)
-            }
-            return@Column
-        }
-        r.exceptionOrNull()?.let { ErrorText(it); return@Column }
-        val v = r.getOrThrow()
-        @Suppress("UNCHECKED_CAST") val waiting = v[3] as List<JSONObject>
-        @Suppress("UNCHECKED_CAST") val cards = v[5] as List<JSONObject>
-
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Stat("${v[0]}", "Calls today", Modifier.weight(1f))
-                Stat("${v[1]}", "Hot leads", Modifier.weight(1f), hot = true)
-                Stat("${v[2]}", "Promises due", Modifier.weight(1f))
-            }
-            if (waiting.isNotEmpty()) {
-                val oldest = waiting.first()
-                Column(Modifier.fillMaxWidth().background(Clay, RoundedCornerShape(14.dp))
-                    .clickable { nav.go(Screen.Waiting) }.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    Text("${waiting.size} client${if (waiting.size > 1) "s" else ""} waiting for reply ›",
-                        color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Text("Oldest: ${oldest.obj("clients").str("name").ifBlank { oldest.obj("clients").str("phone") }}, " +
-                        ago(oldest.str("waiting_since")), color = ClayTint, fontSize = 12.sp)
+    Box(pageModifier) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            val today = LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM", java.util.Locale.ENGLISH))
+            LargeTitle("Today", today)
+            val r = data
+            if (r == null) { Loading(); return@Column }
+            if (r.exceptionOrNull() is NotOnTeam) {
+                Box(Modifier.padding(16.dp)) {
+                    Section("Not linked to the team yet", accent = true) {
+                        Text("You're signed in as ${api.email ?: ""}, but this login isn't on the UrbanClay sales team yet. " +
+                            "Ask your manager to add your email. This screen updates by itself once you're added.",
+                            fontSize = 15.sp, color = Ink, lineHeight = 21.sp)
+                    }
                 }
+                return@Column
             }
-            if ((v[4] as Int) > 0) Text("${v[4]} conversation(s) being analysed by the office AI…", fontSize = 13.sp, color = Quiet)
-            Text("Recent calls", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Ink,
-                modifier = Modifier.padding(top = 6.dp))
-            if (cards.isEmpty()) Text("No call cards yet. After your next recorded call, its card appears here.",
-                fontSize = 14.sp, color = Quiet)
-            for (c in cards) CallRow(c) { nav.go(Screen.Card(c.str("id"))) }
-            Spacer(Modifier.height(12.dp))
+            r.exceptionOrNull()?.let { ErrorText(it); return@Column }
+            val (alerts, busy, cards) = r.getOrThrow()
+
+            GroupLabel(if (alerts.isEmpty()) "Needs you" else "Needs you · ${alerts.size}")
+            Group(buildList<@Composable () -> Unit> {
+                if (alerts.isEmpty()) add { ListRow("All caught up", "No client is waiting for you") }
+                for (a in alerts.take(8)) add {
+                    val client = a.obj("clients")
+                    val phone = client.str("phone")
+                    val kind = a.str("kind")
+                    val web = a.str("question").startsWith("New website enquiry")
+                    val sub = (if (kind == "promise_due") "Promise due: " else "") + a.str("question").take(70) +
+                        (a.str("waiting_since").takeIf { it.isNotBlank() }?.let { " · " + ago(it) } ?: "")
+                    ListRow(clientName(client), sub, dot = if (kind == "overdue") Danger else Amber,
+                        action = when { kind == "promise_due" -> "Done"; web || a.str("suggested_reply").isBlank() -> "Call"; else -> "Reply" },
+                        onAction = {
+                            when {
+                                kind == "promise_due" -> act(a)
+                                web || a.str("suggested_reply").isBlank() -> {
+                                    if (phone.isNotBlank()) ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
+                                    act(a)
+                                }
+                                else -> { openWhatsApp(ctx, phone, a.str("suggested_reply")); act(a, a.str("suggested_reply")) }
+                            }
+                        },
+                        onClick = { if (a.str("client_id").isNotBlank()) nav.go(Screen.Client(a.str("client_id"))) })
+                }
+                if (alerts.size > 8) add { ListRow("See all ${alerts.size}", chevron = true) { nav.go(Screen.Waiting) } }
+            })
+            if (busy > 0) Text("$busy conversation${if (busy > 1) "s" else ""} being written up by the AI…", fontSize = 13.sp,
+                color = Quiet, modifier = Modifier.padding(start = 36.dp, top = 8.dp))
+
+            GroupLabel("Recent calls")
+            Group(buildList<@Composable () -> Unit> {
+                if (cards.isEmpty()) add { ListRow("No calls yet", "Your next recorded call appears here") }
+                for (c in cards) add {
+                    val card = c.obj("card")
+                    val pm = card.obj("product_match")
+                    val area = card.obj("site").str("area_sqft").substringBefore('.')
+                    val sub = listOf(pm.str("series"), if (area.isNotBlank()) "$area sq ft" else "").filter { it.isNotBlank() }
+                        .joinToString(" · ").ifBlank { c.str("summary").take(60) }
+                    ListRow(clientName(c.obj("clients")), sub, dot = heatColor(c.str("heat")), value = timeLabel(c.str("created_at")),
+                        chevron = true) { nav.go(Screen.Card(c.str("id"))) }
+                }
+            })
+            Spacer(Modifier.height(110.dp))
         }
-        PrimaryButton("Add WhatsApp call note", Modifier.fillMaxWidth().padding(16.dp), dark = true) {
-            nav.go(Screen.Voice)
+        Box(Modifier.align(Alignment.BottomEnd).padding(20.dp).size(60.dp).background(Clay, CircleShape)
+            .clickable { nav.go(Screen.Voice) }, contentAlignment = Alignment.Center) {
+            MicGlyph(Color.White)
         }
+    }
+}
+
+/** Simple microphone drawing (no icon library needed). */
+@Composable
+fun MicGlyph(color: Color) {
+    androidx.compose.foundation.Canvas(Modifier.size(width = 22.dp, height = 28.dp)) {
+        val w = size.width; val h = size.height; val sw = 2.2.dp.toPx()
+        drawRoundRect(color, topLeft = androidx.compose.ui.geometry.Offset(w * 0.3f, 0f),
+            size = androidx.compose.ui.geometry.Size(w * 0.4f, h * 0.58f),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.2f), style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
+        drawArc(color, 0f, 180f, false, topLeft = androidx.compose.ui.geometry.Offset(w * 0.08f, h * 0.18f),
+            size = androidx.compose.ui.geometry.Size(w * 0.84f, h * 0.6f), style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
+        drawLine(color, androidx.compose.ui.geometry.Offset(w / 2, h * 0.78f), androidx.compose.ui.geometry.Offset(w / 2, h), sw)
+    }
+}
+
+// ------------------------------------------------------------------ Clients
+@Composable
+fun ClientsScreen(api: Api, nav: Nav) {
+    var tick by remember { mutableIntStateOf(0) }
+    var query by remember { mutableStateOf("") }
+    var adding by remember { mutableStateOf(false) }
+    val data by load(tick) {
+        api.get("clients?select=id,name,phone,stage,heat,lead_score,city&blocked=is.false" +
+            "&order=last_contact_at.desc.nullslast&limit=300").objects()
+    }
+    if (adding) AddClientDialog(api, onDone = { adding = false; tick++ })
+    Column(pageModifier.verticalScroll(rememberScrollState())) {
+        LargeTitle("Clients") { PillButton("+ Add") { adding = true } }
+        androidx.compose.foundation.text.BasicTextField(query, { query = it }, singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 17.sp, color = Ink),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()
+                .background(Color(0xFFE3E3E8), RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+            decorationBox = { inner -> Box { if (query.isEmpty()) Text("Search name or number", fontSize = 17.sp, color = Quiet); inner() } })
+        val list = data?.getOrNull()
+        if (data == null) { Loading(); return@Column }
+        if (list == null) { ErrorText(data?.exceptionOrNull()); return@Column }
+        val q = query.trim().lowercase()
+        val shown = list.filter { q.isEmpty() || it.str("name").lowercase().contains(q) || it.str("phone").contains(q) }
+        GroupLabel("${shown.size} client${if (shown.size == 1) "" else "s"}")
+        Group(buildList<@Composable () -> Unit> {
+            if (shown.isEmpty()) add { ListRow("No clients found") }
+            for (c in shown.take(150)) add {
+                ListRow(clientName(c), listOf(c.str("stage"), c.str("city")).filter { it.isNotBlank() }.joinToString(" · "),
+                    dot = heatColor(c.str("heat")), chevron = true) { nav.go(Screen.Client(c.str("id"))) }
+            }
+        })
+        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -245,169 +333,170 @@ fun NotClientDialog(api: Api, clientId: String, phone: String, name: String, onD
 }
 
 @Composable
-private fun Stat(value: String, label: String, modifier: Modifier, hot: Boolean = false) {
-    Column(modifier.background(if (hot) ClayTint else Color.White, RoundedCornerShape(14.dp)).padding(12.dp)) {
-        Text(value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = if (hot) ClayDark else Ink)
-        Text(label, fontSize = 12.sp, color = if (hot) ClayDark else Quiet)
-    }
-}
-
-@Composable
-private fun CallRow(c: JSONObject, onClick: () -> Unit) {
-    val card = c.obj("card")
-    val client = c.obj("clients")
-    val needsReview = !c.optBoolean("confirmed")
-    val shape = RoundedCornerShape(16.dp)
-    var m = Modifier.fillMaxWidth().background(Color.White, shape)
-    if (needsReview && c.str("heat") == "hot") m = m.border(1.5.dp, Clay, shape)
-    Column(m.clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(client.str("name").ifBlank { client.str("phone").ifBlank { "Unknown" } }, fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold, color = Ink, modifier = Modifier.weight(1f))
-            HeatPill(c.str("heat"), c.optInt("score"))
-        }
-        val pm = card.obj("product_match")
-        Text(listOf(card.obj("site").str("area_sqft").let { if (it.isNotBlank()) "~${it.substringBefore('.')} sq ft" else "" },
-            pm.str("series")).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { c.str("summary").take(80) },
-            fontSize = 13.sp, color = Quiet)
-        Row {
-            Text(c.str("next_action"), fontSize = 12.sp, color = Ink, fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f))
-            Text(if (needsReview) "Review ›" else "Saved ✓", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                color = if (needsReview) ClayDark else Good)
-        }
-    }
-}
-
-@Composable
 fun Loading() {
     Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
         CircularProgressIndicator(color = Clay)
     }
 }
 
-// ------------------------------------------------------------------ Call card
+// ------------------------------------------------------------------ Call note
 @Composable
 fun CardScreen(api: Api, id: String, nav: Nav) {
+    val ctx = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     val data by load(tick) {
         api.get("call_cards?select=*,clients(name,phone,stage,client_type,city)&id=eq.$id").objects().firstOrNull()
     }
     var editing by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
+    var reporting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val row = data?.getOrNull()
+    fun save(patch: JSONObject) {
+        scope.launch { withContext(Dispatchers.IO) { runCatching { api.update("call_cards", "id=eq.$id", patch) } }; tick++ }
+    }
 
-    Column(pageModifier) {
+    Column(pageModifier.verticalScroll(rememberScrollState())) {
         val client = row?.obj("clients") ?: JSONObject()
-        Header(client.str("name").ifBlank { client.str("phone").ifBlank { "Call card" } },
-            listOf(client.str("client_type"), client.str("city"), row?.str("created_at")?.let { shortDate(it) } ?: "")
-                .filter { it.isNotBlank() }.joinToString(" · "), onBack = nav.back) {
-            if (row != null) HeatPill(row.str("heat"), row.optInt("score"))
-        }
+        BackLink(if (row == null) "Back" else clientName(client)) { nav.back() }
         if (data == null) { Loading(); return@Column }
-        if (row == null) { ErrorText(data?.exceptionOrNull() ?: Exception("Card not found")); return@Column }
+        if (row == null) { ErrorText(data?.exceptionOrNull() ?: Exception("Note not found")); return@Column }
         val card = row.obj("card")
+        val pm = card.obj("product_match")
+        val nba = card.obj("next_best_action")
+        val ns = card.obj("next_step")
+        val phone = client.str("phone")
 
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Section("Summary") {
-                Text(row.str("summary"), fontSize = 14.sp, color = Ink, lineHeight = 20.sp)
-                val com = card.obj("commercial")
-                val tags = listOfNotNull(
-                    com.str("budget").takeIf { it.isNotBlank() }?.let { "Budget $it" },
-                    com.str("timeline").takeIf { it.isNotBlank() },
-                    if (com.optBoolean("decision_maker")) "Decision-maker" else null,
-                    card.obj("site").str("area_sqft").takeIf { it.isNotBlank() }?.let { "~${it.substringBefore('.')} sq ft" },
-                )
-                FlowTags(tags)
-                Text("Full sales note & history ›", color = ClayDark, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
-                    modifier = Modifier.clickable { nav.go(Screen.Client(row.str("client_id"))) })
+        Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Call note · ${shortDate(row.str("created_at"))} ${timeLabel(row.str("created_at")).takeIf { it.contains(":") } ?: ""}",
+                fontSize = 13.sp, color = Quiet, fontWeight = FontWeight.Medium)
+            Text(row.str("summary"), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink, lineHeight = 28.sp)
+        }
+
+        val area = card.obj("site").str("area_sqft").substringBefore('.')
+        val win = if (card.has("win_probability") && !card.isNull("win_probability")) card.optInt("win_probability") else null
+        val facts = listOf(
+            "Product" to pm.str("series").ifBlank { pm.str("category") },
+            "Colour" to pm.str("finish"),
+            "Area" to if (area.isNotBlank()) "$area sq ft" else "",
+            "Quote" to quoteShort(card.obj("quote")),
+            "Chance to close" to listOfNotNull(win?.let { "$it%" }, row.str("heat").replaceFirstChar { it.uppercase() }.ifBlank { null }).joinToString(" · "),
+        ).filter { it.second.isNotBlank() }
+        Spacer(Modifier.height(18.dp))
+        Group(buildList<@Composable () -> Unit> { for ((k, v) in facts) add {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(k, fontSize = 17.sp, color = Quiet)
+                Text(v, fontSize = 17.sp, color = if (k == "Chance to close" && row.str("heat") == "hot") Danger else Ink,
+                    fontWeight = FontWeight.Medium, textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f))
             }
-            val pm = card.obj("product_match")
-            Section("Best product", accent = true) {
-                Text(pm.str("series").ifBlank { pm.str("category") }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                if (pm.str("finish").isNotBlank()) Text("Finish: ${pm.str("finish")}", fontSize = 13.sp, color = Quiet)
-                if (pm.str("reason").isNotBlank()) Text(pm.str("reason"), fontSize = 13.sp, color = Ink)
-                if (pm.str("alternative").isNotBlank()) Text("Also consider: ${pm.str("alternative")}", fontSize = 12.sp, color = Quiet)
-            }
-            Section("Quote suggestion") { Text(quoteText(card.obj("quote")), fontSize = 15.sp, color = Ink) }
-            val nba = card.obj("next_best_action")
-            Section("Next best action", accent = true) {
-                val ctx = LocalContext.current
-                val ns = card.obj("next_step")
-                val action = nba.str("action").ifBlank { row.str("next_action").ifBlank { ns.str("action") } }
-                val whenIso = nba.str("when").ifBlank { ns.str("due") }
-                Text(action + (whenIso.takeIf { it.isNotBlank() }?.let { " · ${shortDate(it)}" } ?: ""),
-                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                if (nba.str("why").isNotBlank()) Text("Why: ${nba.str("why")}", fontSize = 13.sp, color = Quiet)
-                if (nba.str("say_this").isNotBlank()) {
-                    Column(Modifier.fillMaxWidth().background(Ground, RoundedCornerShape(12.dp)).padding(12.dp)) {
-                        Text("SAY THIS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ClayDark)
-                        Text(nba.str("say_this"), fontSize = 14.sp, color = Ink, lineHeight = 20.sp)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (client.str("phone").isNotBlank()) SecondaryButton("Call") {
-                            ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${client.str("phone")}")))
-                        }
-                        SecondaryButton("Send on WhatsApp") { openWhatsApp(ctx, client.str("phone"), nba.str("say_this")) }
-                    }
-                }
+        } })
+
+        val action = nba.str("action").ifBlank { row.str("next_action").ifBlank { ns.str("action") } }
+        val whenIso = nba.str("when").ifBlank { ns.str("due") }
+        if (action.isNotBlank() || nba.str("say_this").isNotBlank()) {
+            Spacer(Modifier.height(20.dp))
+            NextStepCard(action, whenIso, nba.str("say_this"), phone)
+        }
+
+        Spacer(Modifier.height(20.dp))
+        Group(buildList<@Composable () -> Unit> { add {
+            ExpandRow("All details", "Why, risks, promises") {
+                if (nba.str("why").isNotBlank()) Detail("Why this step", nba.str("why"))
                 val nd = card.obj("next_decision")
-                if (nd.str("what").isNotBlank()) Text("Client decides: ${nd.str("what")}" +
-                    (nd.str("by_when").takeIf { it.isNotBlank() }?.let { " (by ${shortDate(it)})" } ?: ""),
-                    fontSize = 13.sp, color = Quiet)
-                Text("Stage: ${client.str("stage")} → ${row.str("suggested_stage")}", fontSize = 13.sp, color = ClayDark)
-            }
-            val plan = card.optJSONArray("close_plan")
-            if (plan != null && plan.length() > 0) Section("Path to the order") {
-                if (card.has("win_probability") && !card.isNull("win_probability"))
-                    Text("Win chance: ${card.optInt("win_probability")}%", fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                        color = if (card.optInt("win_probability") >= 60) Good else ClayDark)
-                (0 until plan.length()).forEach { Text("${it + 1}. ${plan.getString(it)}", fontSize = 13.sp, color = Ink) }
-            }
-            ListSection("Risks to this deal", card.optJSONArray("deal_risks")?.let { a -> (0 until a.length()).map { a.getString(it) } })
-            ListSection("Promises", card.optJSONArray("promises")?.objects()?.map {
-                "${if (it.str("by") == "us") "We" else "Client"}: ${it.str("what")}" +
-                    (it.str("due").takeIf { d -> d.isNotBlank() }?.let { d -> " · ${shortDate(d)}" } ?: "")
-            })
-            ListSection("Objections", card.optJSONArray("objections")?.objects()?.map { "${it.str("type")}: ${it.str("detail")}" })
-            ListSection("Ask on the next call", card.optJSONArray("ask_next_call")?.let { a -> (0 until a.length()).map { a.getString(it) } })
-            Spacer(Modifier.height(8.dp))
-        }
-        if (!row.optBoolean("confirmed")) {
-            Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                SecondaryButton("Edit") { editing = true }
-                PrimaryButton(if (busy) "Saving…" else "Confirm & save", Modifier.weight(1f), enabled = !busy) {
-                    busy = true
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            runCatching { api.update("call_cards", "id=eq.$id", JSONObject()
-                                .put("confirmed", true).put("confirmed_at", Instant.now().toString())) }
-                        }
-                        busy = false
-                        nav.back()
-                    }
+                if (nd.str("what").isNotBlank()) Detail("Client decides", nd.str("what") +
+                    (nd.str("by_when").takeIf { it.isNotBlank() }?.let { " (by ${shortDate(it)})" } ?: ""))
+                Detail("Stage", "${client.str("stage")} → ${row.str("suggested_stage")}")
+                if (pm.str("reason").isNotBlank()) Detail("Why this product", pm.str("reason") +
+                    (pm.str("alternative").takeIf { it.isNotBlank() }?.let { ". Also consider: $it" } ?: ""))
+                val plan = card.optJSONArray("product_plan")
+                if (plan != null && plan.length() > 0) Detail("Product plan", plan.objects().joinToString("\n") {
+                    "${it.str("place")}: ${it.str("product")}${it.str("finish").takeIf { f -> f.isNotBlank() }?.let { f -> " · $f" } ?: ""}" })
+                card.optJSONArray("close_plan")?.let { a -> if (a.length() > 0) Detail("Path to the order",
+                    (0 until a.length()).joinToString("\n") { "${it + 1}. ${a.getString(it)}" }) }
+                card.optJSONArray("deal_risks")?.let { a -> if (a.length() > 0) Detail("Risks",
+                    (0 until a.length()).joinToString("\n") { "• ${a.getString(it)}" }) }
+                card.optJSONArray("promises")?.objects()?.takeIf { it.isNotEmpty() }?.let { ps -> Detail("Promises", ps.joinToString("\n") {
+                    "${if (it.str("by") == "us") "We" else "Client"}: ${it.str("what")}" +
+                        (it.str("due").takeIf { d -> d.isNotBlank() }?.let { d -> " · ${shortDate(d)}" } ?: "") }) }
+                card.optJSONArray("objections")?.objects()?.takeIf { it.isNotEmpty() }?.let { os -> Detail("Objections",
+                    os.joinToString("\n") { "${it.str("type")}: ${it.str("detail")}" }) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton("Edit stage or step") { editing = true }
+                    SecondaryButton("Client file") { nav.go(Screen.Client(row.str("client_id"))) }
                 }
             }
-        } else {
-            Text("Saved. Zoho is updated by the office AI.", color = Good, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+        } })
+
+        Spacer(Modifier.height(18.dp))
+        when (row.str("feedback")) {
+            "right" -> Text("✓ Marked as right. Thank you.", fontSize = 15.sp, color = Good,
+                modifier = Modifier.padding(horizontal = 20.dp))
+            "wrong" -> Text("Reported: ${row.str("feedback_note")}", fontSize = 15.sp, color = Danger,
+                modifier = Modifier.padding(horizontal = 20.dp))
+            else -> Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("✓ Note is right", Modifier.weight(1f)) {
+                    save(JSONObject().put("feedback", "right").put("feedback_at", Instant.now().toString())
+                        .put("confirmed", true).put("confirmed_at", Instant.now().toString()))
+                }
+                SecondaryButton("Something's wrong", Modifier.weight(1f)) { reporting = true }
+            }
         }
+        Spacer(Modifier.height(32.dp))
     }
 
     if (editing && row != null) {
         EditCardDialog(row.str("suggested_stage"), row.str("next_action"), onDismiss = { editing = false }) { stage, action ->
             editing = false
-            scope.launch {
-                withContext(Dispatchers.IO) {
-                    runCatching { api.update("call_cards", "id=eq.$id",
-                        JSONObject().put("suggested_stage", stage).put("next_action", action)) }
-                }
-                tick++
-            }
+            save(JSONObject().put("suggested_stage", stage).put("next_action", action))
         }
+    }
+    if (reporting) {
+        var note by remember { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { reporting = false },
+            title = { Text("What's wrong?") },
+            text = { OutlinedTextField(note, { note = it }, label = { Text("e.g. area is 800, not 600") }, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = { TextButton(onClick = {
+                reporting = false
+                save(JSONObject().put("feedback", "wrong").put("feedback_note", note.trim()).put("feedback_at", Instant.now().toString()))
+            }) { Text("Send") } },
+            dismissButton = { TextButton(onClick = { reporting = false }) { Text("Cancel") } })
+    }
+}
+
+@Composable
+private fun Detail(label: String, text: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label.uppercase(), fontSize = 12.sp, color = Quiet, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp)
+        Text(text, fontSize = 15.sp, color = Ink, lineHeight = 21.sp)
+    }
+}
+
+/** The one next step: what to do, the words to use, one button. */
+@Composable
+fun NextStepCard(action: String, whenIso: String, sayThis: String, phone: String) {
+    val ctx = LocalContext.current
+    Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().background(Color.White, RoundedCornerShape(16.dp)).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("NEXT STEP" + (whenIso.takeIf { it.isNotBlank() }?.let { " · ${shortDate(it).uppercase()}" } ?: ""),
+            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Clay, letterSpacing = 0.3.sp)
+        if (action.isNotBlank()) Text(action, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Ink, lineHeight = 22.sp)
+        if (sayThis.isNotBlank()) {
+            Text("“$sayThis”", fontSize = 15.sp, color = Color(0xFF3A3A3C), lineHeight = 21.sp,
+                modifier = Modifier.fillMaxWidth().background(Ground, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 10.dp))
+            BigButton("Send on WhatsApp") { openWhatsApp(ctx, phone, sayThis) }
+        }
+        if (phone.isNotBlank()) Text("Call instead", fontSize = 15.sp, color = Clay, fontWeight = FontWeight.Medium,
+            modifier = Modifier.align(Alignment.CenterHorizontally).clickable {
+                ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone"))) }.padding(6.dp))
+    }
+}
+
+fun quoteShort(q: JSONObject): String {
+    val arr = q.optJSONArray("total_range")
+    val pcs = if (q.has("pieces") && !q.isNull("pieces")) " · ~%,d pcs".format(q.optLong("pieces")) else ""
+    return when {
+        q.has("total") && !q.isNull("total") -> "₹%,d".format(q.getLong("total")) + pcs
+        arr != null && arr.length() == 2 -> "₹%,d – %,d".format(arr.getLong(0), arr.getLong(1)) + pcs
+        else -> ""
     }
 }
 
@@ -459,19 +548,20 @@ private fun EditCardDialog(stage: String, action: String, onDismiss: () -> Unit,
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
 
-// ------------------------------------------------------------------ Client file
+// ------------------------------------------------------------------ Client
 @Suppress("UNCHECKED_CAST")
 @Composable
 fun ClientScreen(api: Api, id: String, nav: Nav) {
+    val ctx = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val data by load(tick) {
         val client = api.get("clients?id=eq.$id").objects().firstOrNull() ?: JSONObject()
         val req = api.get("requirements?client_id=eq.$id").objects().firstOrNull() ?: JSONObject()
         val promises = api.get("promises?client_id=eq.$id&order=created_at.desc").objects()
-        val cards = api.get("call_cards?select=id,summary,created_at,suggested_stage&client_id=eq.$id&order=created_at.desc").objects()
+        val cards = api.get("call_cards?select=id,summary,created_at,suggested_stage,card&client_id=eq.$id&order=created_at.desc").objects()
         val msgs = api.get("interactions?select=kind,body,occurred_at,direction&client_id=eq.$id" +
-            "&kind=in.(wa_message,wa_reply)&order=occurred_at.desc&limit=15").objects()
+            "&kind=in.(wa_message,wa_reply,web_lead)&order=occurred_at.desc&limit=20").objects()
         listOf(client, req, promises, cards, msgs)
     }
     val v = data?.getOrNull()
@@ -481,161 +571,138 @@ fun ClientScreen(api: Api, id: String, nav: Nav) {
         NotClientDialog(api, id, c.str("phone"), c.str("name"), onDismiss = { blocking = false },
             onDone = { blocking = false; nav.back() })
     }
-    Column(pageModifier) {
-        val client = (v?.get(0) as JSONObject?) ?: JSONObject()
-        Header(client.str("name").ifBlank { client.str("phone").ifBlank { "Client" } },
-            listOf(client.str("client_type"), client.str("city"), client.str("phone")).filter { it.isNotBlank() }.joinToString(" · "),
-            onBack = nav.back) { if (client.str("stage").isNotBlank()) Tag(client.str("stage")) }
+    Column(pageModifier.verticalScroll(rememberScrollState())) {
+        BackLink("Back") { nav.back() }
         if (data == null) { Loading(); return@Column }
         if (v == null) { ErrorText(data?.exceptionOrNull()); return@Column }
-        val req = v[1] as JSONObject
-        val profile = req.obj("profile")
+        val client = v[0] as JSONObject
+        val profile = (v[1] as JSONObject).obj("profile")
+        val brief = profile.obj("brief")
         val promises = v[2] as List<JSONObject>
         val cards = v[3] as List<JSONObject>
         val msgs = v[4] as List<JSONObject>
+        val phone = client.str("phone")
+        val name = clientName(client)
 
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            ClientBrief(profile.obj("brief"), client.str("phone"))
-            val nd = profile.obj("next_decision")
-            if (nd.str("what").isNotBlank()) {
-                Column(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(16.dp)).padding(16.dp)) {
-                    Text("NEXT DECISION", fontSize = 12.sp, color = Color(0xFFE7C3B0), fontWeight = FontWeight.SemiBold)
-                    Text(nd.str("what"), fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
-                    if (nd.str("by_when").isNotBlank()) Text("Expected by ${shortDate(nd.str("by_when"))}", fontSize = 12.sp, color = Color(0xFFD6D3D1))
-                }
+        // Header: like a phone contact card
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val initials = name.split(" ").filter { it.isNotBlank() && it[0].isLetter() }.take(2).joinToString("") { it.take(1).uppercase() }
+            Box(Modifier.size(72.dp).background(Color(0xFFD1CBC4), CircleShape), contentAlignment = Alignment.Center) {
+                Text(initials.ifBlank { "#" }, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
             }
-            Section("Requirement") {
-                val rows = listOf(
-                    "Project" to listOf(profile.obj("project").str("building_type"), profile.obj("project").optJSONArray("surfaces")?.join(", ")?.replace("\"", "") ?: "").filter { it.isNotBlank() }.joinToString(", "),
-                    "Area" to profile.obj("site").str("area_sqft").let { if (it.isNotBlank()) "~${it.substringBefore('.')} sq ft" else "" },
-                    "Look" to profile.obj("design_intent").str("look"),
-                    "Budget" to profile.obj("commercial").str("budget"),
-                    "Timeline" to profile.obj("commercial").str("timeline"),
-                    "Wall" to profile.obj("site").str("wall_condition"),
-                    "Product" to listOf(profile.obj("product_match").str("series"), profile.obj("product_match").str("finish")).filter { it.isNotBlank() }.joinToString(" · "),
-                )
-                rows.forEach { (k, value) ->
-                    Row { Text(k, fontSize = 13.sp, color = Quiet, modifier = Modifier.size(width = 80.dp, height = 20.dp))
-                        Text(value.ifBlank { "Unknown" }, fontSize = 13.sp, color = if (value.isBlank()) ClayDark else Ink) }
-                }
+            Text(name, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Ink)
+            val sub = listOf(client.str("client_type"), client.str("city"), phone).filter { it.isNotBlank() }.joinToString(" · ")
+            if (sub.isNotBlank()) Text(sub, fontSize = 15.sp, color = Quiet)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(client.str("stage").ifBlank { "Enquiry" }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink,
+                    modifier = Modifier.background(Color.White, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 4.dp))
+                if (client.str("heat").isNotBlank()) Text(client.str("heat").replaceFirstChar { it.uppercase() } +
+                    (if (client.has("lead_score") && !client.isNull("lead_score")) " · ${client.optInt("lead_score")}" else ""),
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = heatColor(client.str("heat")),
+                    modifier = Modifier.background(Color.White, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 4.dp))
             }
-            val ask = req.optJSONArray("ask_next")
-            if (profile.obj("brief").length() == 0 && ask != null && ask.length() > 0) Section("Ask on the next call", accent = true) {
-                (0 until ask.length()).forEach { Text("• ${ask.getString(it)}", fontSize = 13.sp, color = Ink) }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally)) {
+            RoundAction("Call", "✆") { if (phone.isNotBlank()) ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone"))) }
+            RoundAction("WhatsApp", "✉") { openWhatsApp(ctx, phone, "") }
+            RoundAction("Note", "✎") { nav.go(Screen.Voice) }
+        }
+
+        // The one next step
+        val connect = brief.obj("connect")
+        val lastNba = cards.firstOrNull()?.obj("card")?.obj("next_best_action") ?: JSONObject()
+        val action = connect.str("action").ifBlank { lastNba.str("action") }
+        val say = connect.str("message").ifBlank { lastNba.str("say_this") }
+        if (action.isNotBlank() || say.isNotBlank()) {
+            Spacer(Modifier.height(22.dp))
+            NextStepCard(action, connect.str("when").ifBlank { lastNba.str("when") }, say, phone)
+        }
+
+        // Everything else: one tap away
+        val asked = brief.optJSONArray("asked")?.objects() ?: emptyList()
+        val open = asked.count { !it.optBoolean("answered") }
+        val plan = brief.obj("products").optJSONArray("plan")?.objects() ?: emptyList()
+        val toAsk = brief.optJSONArray("to_ask")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+        Spacer(Modifier.height(20.dp))
+        Group(buildList<@Composable () -> Unit> {
+            if (brief.str("client_wants").isNotBlank()) add {
+                ListRow("What they want", brief.str("client_wants"))
             }
-            if (promises.isNotEmpty()) Section("Promises") {
-                promises.forEach { p ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = p.optBoolean("done"), onCheckedChange = { done ->
-                            scope.launch {
-                                withContext(Dispatchers.IO) { runCatching { api.update("promises", "id=eq.${p.str("id")}", JSONObject().put("done", done)) } }
-                                tick++
+            add {
+                ExpandRow("Questions", when { asked.isEmpty() -> "None yet"; open > 0 -> "$open open"; else -> "All answered" },
+                    valueColor = if (open > 0) Danger else Quiet, startOpen = open > 0) {
+                    if (asked.isEmpty()) Text("No questions yet.", fontSize = 15.sp, color = Quiet)
+                    asked.sortedBy { it.optBoolean("answered") }.forEach { q ->
+                        val done = q.optBoolean("answered")
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(if (done) "✓" else "?", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = if (done) Good else Danger,
+                                modifier = Modifier.width(16.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(q.str("q"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                                if (q.str("answer").isNotBlank()) Text(q.str("answer"), fontSize = 14.sp, color = Quiet, lineHeight = 19.sp)
+                                if (!done && q.str("answer").isNotBlank() && phone.isNotBlank())
+                                    Text("Send this answer", fontSize = 14.sp, color = Clay, fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.clickable { openWhatsApp(ctx, phone, q.str("answer")) }.padding(vertical = 4.dp))
                             }
-                        })
-                        Text("${if (p.str("by_party") == "us") "We" else "Client"}: ${p.str("what")}" +
-                            (p.str("due_date").takeIf { it.isNotBlank() }?.let { " · ${shortDate(it)}" } ?: ""),
-                            fontSize = 13.sp, color = Ink)
+                        }
                     }
                 }
             }
-            Section("History") {
-                if (cards.isEmpty() && msgs.isEmpty()) Text("No history yet", fontSize = 13.sp, color = Quiet)
-                cards.forEach { c ->
-                    Column(Modifier.fillMaxWidth().clickable { nav.go(Screen.Card(c.str("id"))) }.padding(vertical = 4.dp)) {
-                        Text("${shortDate(c.str("created_at"))} · Call · ${c.str("suggested_stage")}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                        Text(c.str("summary"), fontSize = 13.sp, color = Quiet)
+            add {
+                ExpandRow("Product plan", if (plan.isEmpty()) brief.obj("products").str("recommended").ifBlank { "Not yet" }
+                    else "${plan.size} place${if (plan.size > 1) "s" else ""}") {
+                    plan.forEach { p ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(p.str("place").replaceFirstChar { it.uppercase() }, fontSize = 13.sp, color = Clay, fontWeight = FontWeight.SemiBold)
+                            Text(p.str("product") + (p.str("finish").takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                                fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                            if (p.str("why").isNotBlank()) Text(p.str("why"), fontSize = 14.sp, color = Quiet, lineHeight = 19.sp)
+                        }
+                    }
+                    val pr = brief.obj("products")
+                    if (pr.str("colours_liked").isNotBlank()) Detail("Likes", pr.str("colours_liked"))
+                    if (pr.str("colours_disliked").isNotBlank()) Detail("Dislikes", pr.str("colours_disliked"))
+                    if (pr.str("alternative").isNotBlank()) Detail("Also consider", pr.str("alternative"))
+                }
+            }
+            if (toAsk.isNotEmpty()) add {
+                ExpandRow("Still to ask", "${toAsk.size}") { toAsk.forEach { Text("• $it", fontSize = 15.sp, color = Ink, lineHeight = 21.sp) } }
+            }
+            if (promises.isNotEmpty()) add {
+                ExpandRow("Promises", "${promises.count { !it.optBoolean("done") }} open") {
+                    promises.forEach { p ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = p.optBoolean("done"), onCheckedChange = { done ->
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { runCatching { api.update("promises", "id=eq.${p.str("id")}", JSONObject().put("done", done)) } }
+                                    tick++
+                                }
+                            })
+                            Text("${if (p.str("by_party") == "us") "We" else "Client"}: ${p.str("what")}" +
+                                (p.str("due_date").takeIf { it.isNotBlank() }?.let { " · ${shortDate(it)}" } ?: ""), fontSize = 15.sp, color = Ink)
+                        }
                     }
                 }
-                msgs.forEach { m ->
-                    Text("${shortDate(m.str("occurred_at"))} · ${if (m.str("direction") == "out") "You" else "Client"} (WhatsApp): ${m.str("body").take(140)}",
-                        fontSize = 13.sp, color = Ink, modifier = Modifier.padding(vertical = 2.dp))
-                }
             }
-            Text("Not a client? Stop capturing and delete their messages", fontSize = 13.sp, color = Quiet,
-                modifier = Modifier.clickable { blocking = true }.padding(vertical = 8.dp))
-            Spacer(Modifier.height(16.dp))
-        }
-    }
-}
-
-// ------------------------------------------------------------------ Client brief
-// What the client wants, every question they asked (answered or not, with the right answer),
-// what we still need to ask, which products fit, and the message to send next.
-@Composable
-private fun ClientBrief(brief: JSONObject, phone: String) {
-    if (brief.length() == 0) return
-    val ctx = LocalContext.current
-    val wants = brief.str("client_wants")
-    if (wants.isNotBlank()) {
-        Column(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(16.dp)).padding(16.dp)) {
-            Text("WHAT THEY WANT", fontSize = 12.sp, color = Color(0xFFE7C3B0), fontWeight = FontWeight.SemiBold)
-            Text(wants, fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.SemiBold, lineHeight = 21.sp)
-        }
-    }
-    val asked = brief.optJSONArray("asked")
-    if (asked != null && asked.length() > 0) {
-        val items = (0 until asked.length()).map { asked.getJSONObject(it) }
-        val open = items.count { !it.optBoolean("answered") }
-        Section(if (open > 0) "What they asked · $open not answered" else "What they asked · all answered", accent = open > 0) {
-            items.sortedBy { it.optBoolean("answered") }.forEach { a ->
-                val done = a.optBoolean("answered")
-                Row(verticalAlignment = Alignment.Top) {
-                    Text(if (done) "✓" else "?", fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                        color = if (done) Good else ClayDark, modifier = Modifier.width(22.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(a.str("q"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                        if (a.str("answer").isNotBlank())
-                            Text("Answer: ${a.str("answer")}", fontSize = 13.sp, color = Quiet, lineHeight = 18.sp)
-                        Text("${a.str("source").ifBlank { "Conversation" }} · ${shortDate(a.str("last_asked"))}",
-                            fontSize = 11.sp, color = Quiet)
+            add {
+                ExpandRow("History", "${cards.size} call${if (cards.size == 1) "" else "s"} · ${msgs.size} chat${if (msgs.size == 1) "" else "s"}") {
+                    if (cards.isEmpty() && msgs.isEmpty()) Text("No history yet", fontSize = 15.sp, color = Quiet)
+                    cards.forEach { c ->
+                        Column(Modifier.fillMaxWidth().clickable { nav.go(Screen.Card(c.str("id"))) }.padding(vertical = 2.dp)) {
+                            Text("${shortDate(c.str("created_at"))} · Call ›", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Clay)
+                            Text(c.str("summary"), fontSize = 14.sp, color = Ink, lineHeight = 19.sp)
+                        }
+                    }
+                    msgs.forEach { m ->
+                        val who = when { m.str("kind") == "web_lead" -> "Website"; m.str("direction") == "out" -> "You"; else -> "Client" }
+                        Text("${shortDate(m.str("occurred_at"))} · $who: ${m.str("body").take(160)}", fontSize = 14.sp, color = Ink, lineHeight = 19.sp)
                     }
                 }
-                if (!done && a.str("answer").isNotBlank() && phone.isNotBlank()) {
-                    SecondaryButton("Send this answer on WhatsApp") { openWhatsApp(ctx, phone, a.str("answer")) }
-                }
             }
-        }
-    }
-    val toAsk = brief.optJSONArray("to_ask")
-    if (toAsk != null && toAsk.length() > 0) Section("Still to ask") {
-        (0 until toAsk.length()).forEach { Text("• ${toAsk.getString(it)}", fontSize = 13.sp, color = Ink, lineHeight = 18.sp) }
-    }
-    val pr = brief.obj("products")
-    val plan = pr.optJSONArray("plan")
-    if (plan != null && plan.length() > 0) Section("Product plan · where what goes") {
-        (0 until plan.length()).map { plan.getJSONObject(it) }.forEach { p ->
-            Column(Modifier.fillMaxWidth().background(Ground, RoundedCornerShape(12.dp)).padding(10.dp)) {
-                Text(p.str("place").replaceFirstChar { it.uppercase() }, fontSize = 12.sp, color = ClayDark, fontWeight = FontWeight.SemiBold)
-                Text(p.str("product") + (p.str("finish").takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
-                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                if (p.str("why").isNotBlank()) Text(p.str("why"), fontSize = 13.sp, color = Quiet, lineHeight = 18.sp)
-            }
-        }
-    }
-    if (pr.str("recommended").isNotBlank() || (pr.optJSONArray("interested")?.length() ?: 0) > 0) Section("Products") {
-        val interested = pr.optJSONArray("interested")
-        if (interested != null && interested.length() > 0)
-            Text("Interested in: " + (0 until interested.length()).joinToString(", ") { interested.getString(it) }, fontSize = 13.sp, color = Ink)
-        if (pr.str("recommended").isNotBlank()) Text("Best fit: ${pr.str("recommended")}" +
-            (pr.str("finish").takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-        if (pr.str("reason").isNotBlank()) Text(pr.str("reason"), fontSize = 13.sp, color = Quiet)
-        if (pr.str("alternative").isNotBlank()) Text("Also consider: ${pr.str("alternative")}", fontSize = 13.sp, color = Quiet)
-        if (pr.str("colours_liked").isNotBlank()) Text("Likes: ${pr.str("colours_liked")}", fontSize = 13.sp, color = Ink)
-        if (pr.str("colours_disliked").isNotBlank()) Text("Dislikes: ${pr.str("colours_disliked")}", fontSize = 13.sp, color = Ink)
-    }
-    val c = brief.obj("connect")
-    if (c.str("message").isNotBlank()) Section("Connect next", accent = true) {
-        if (c.str("action").isNotBlank()) Text(c.str("action") + (c.str("when").takeIf { it.isNotBlank() }?.let { " · ${shortDate(it)}" } ?: ""),
-            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-        Column(Modifier.fillMaxWidth().background(Ground, RoundedCornerShape(12.dp)).padding(12.dp)) {
-            Text("SAY THIS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ClayDark)
-            Text(c.str("message"), fontSize = 14.sp, color = Ink, lineHeight = 20.sp)
-        }
-        if (phone.isNotBlank()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SecondaryButton("Call") { ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone"))) }
-            SecondaryButton("Send on WhatsApp") { openWhatsApp(ctx, phone, c.str("message")) }
-        }
+        })
+        Spacer(Modifier.height(20.dp))
+        Group(buildList<@Composable () -> Unit> { add { ListRow("Not a client", titleColor = Danger) { blocking = true } } })
+        Spacer(Modifier.height(32.dp))
     }
 }
 
