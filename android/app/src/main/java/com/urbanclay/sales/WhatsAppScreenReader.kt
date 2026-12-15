@@ -40,13 +40,13 @@ class WhatsAppScreenReader : AccessibilityService() {
     private fun scan(root: AccessibilityNodeInfo) {
         val api = Api(this)
         val uid = api.userId ?: return
-        val chat = Screen.chatTitle(root) ?: return                 // not inside a 1:1 chat
-        if (Screen.isGroup(root)) return
+        val chat = WaScreen.chatTitle(root) ?: return                 // not inside a 1:1 chat
+        if (WaScreen.isGroup(root)) return
         val decision = Privacy.whatsAppDecision(this, chat)
         if (decision !is Privacy.Decision.Save) return
 
         val width = resources.displayMetrics.widthPixels
-        for (m in Screen.messages(root, width)) {
+        for (m in WaScreen.messages(root, width)) {
             val key = Seen.chatKey(chat, m.outgoing, m.text, m.time)
             if (!Seen.firstTime(this, key)) continue
             val row = JSONObject()
@@ -68,7 +68,7 @@ class WhatsAppScreenReader : AccessibilityService() {
 }
 
 /** Reading WhatsApp's chat screen. Tolerant: works with WhatsApp and WhatsApp Business. */
-object Screen {
+object WaScreen {
     data class Msg(val text: String, val outgoing: Boolean, val time: LocalDateTime)
 
     private fun id(n: AccessibilityNodeInfo): String = n.viewIdResourceName?.substringAfter(":id/") ?: ""
