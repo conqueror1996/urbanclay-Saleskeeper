@@ -178,7 +178,7 @@ ROWS = [
     dict(series="Designer Clay Ceiling", category="Ceiling tiles",
          what_it_is="Decorative pressed-clay ceiling tiles with relief patterns, laid on sloping or flat roofs from inside (the traditional clay ceiling below Mangalore roofs) or as false-ceiling cladding.",
          size_mm="300 x 200 x 18", thickness_mm="18", weight_kg_m2=None, pieces_per_sqft=1.5, water_absorption="13-14%", firing_c="800-900",
-         price_low=28, price_high=35, price_unit="per piece",
+         price_low=48, price_high=48, price_unit="per piece",  # owner-confirmed 15 Dec 2026 (quoted Rs 48 / piece)
          finishes="Rope, HoneyComb, Diamond, Woven, Ornate, Floral, Flower, Intricate, KalpVriksh, Plain",
          best_for="Sloping-roof homes, farmhouses, resorts, Kerala / Goa style houses, verandahs; interior ceilings.",
          avoid_for="Exterior exposed use; wet areas.",
@@ -186,7 +186,7 @@ ROWS = [
          maintenance="Dust off occasionally. (P)",
          selling_points="Natural insulation layer under the roof; 10 patterns; traditional look.",
          compare_with="Pairs with Mangalore roof tiles.",
-         faq="Price is per tile; about 1.5 tiles per sq ft.",
+         faq="Rs 48 per tile (12 x 8 inch, 300 x 200 mm) plus GST; about 1.5 tiles per sq ft, so roughly Rs 72 per sq ft.",
          keywords="ceiling, chhat, false ceiling, roof ceiling, pattern, kerala, goa, farmhouse, sloping roof"),
     dict(series="Mangalore Pressed", category="Roof tiles",
          what_it_is="Traditional pressed clay Mangalore roof tiles (interlocking), for sloping roofs. Fired at 700-800 C.",
