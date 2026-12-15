@@ -74,5 +74,19 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- Reads the open WhatsApp chat (needs one-time "Accessibility" permission). Read-only. -->
+        <service
+            android:name=".WhatsAppScreenReader"
+            android:exported="false"
+            android:label="@string/reader_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/whatsapp_reader" />
+        </service>
     </application>
 </manifest>

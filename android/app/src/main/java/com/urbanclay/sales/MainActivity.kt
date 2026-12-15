@@ -150,6 +150,12 @@ fun phonePermissions(): List<String> = buildList {
 fun listenerEnabled(ctx: android.content.Context): Boolean =
     NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
 
+/** Is the read-only WhatsApp screen reader (accessibility) switched on? */
+fun readerEnabled(ctx: android.content.Context): Boolean {
+    val on = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+    return on.split(':').any { it.startsWith(ctx.packageName + "/") && it.endsWith("WhatsAppScreenReader") }
+}
+
 fun setupComplete(ctx: android.content.Context): Boolean =
     listenerEnabled(ctx) && phonePermissions().all {
         ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED
@@ -162,6 +168,7 @@ fun SetupScreen(activity: MainActivity, api: Api, nav: Nav, onLogout: () -> Unit
     LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(1500); tick++ } }   // refresh ticks after returning from Settings
     val permsOk = remember(tick) { phonePermissions().all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED } }
     val listenerOk = remember(tick) { listenerEnabled(ctx) }
+    val readerOk = remember(tick) { readerEnabled(ctx) }
     val batteryOk = remember(tick) {
         (ctx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager)
             .isIgnoringBatteryOptimizations(ctx.packageName)
@@ -187,6 +194,13 @@ fun SetupScreen(activity: MainActivity, api: Api, nav: Nav, onLogout: () -> Unit
                     "Family and friends saved in your contacts are never captured, and group chats are skipped.") {
                 activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             }
+            Step("3b. Capture your WhatsApp replies too", readerOk,
+                "Settings opens: tap \"Installed apps\" (or \"Downloaded apps\") > \"UrbanClay WhatsApp replies\" > turn on. " +
+                    "It only reads the chat open on screen, so your replies and messages read inside a chat are saved. " +
+                    "It never types or sends anything. If the switch is greyed out: App info > UrbanClay Sales > ⋮ > " +
+                    "\"Allow restricted settings\", then try again.") {
+                activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
             Step("4. Keep the app running in the background", batteryOk,
                 "Settings opens: set battery to \"Unrestricted\" / \"Don't optimise\" for UrbanClay Sales. " +
                     "On realme also turn on \"Allow background activity\" and \"Allow auto launch\".") {
@@ -205,6 +219,14 @@ fun SetupScreen(activity: MainActivity, api: Api, nav: Nav, onLogout: () -> Unit
             val lastCall = remember(tick) { CallSync.lastCallNote(ctx) }
             Section("Last call", accent = false) {
                 Text(lastCall ?: "No call checked yet.", fontSize = 13.sp, color = Ink)
+            }
+            val lastRead = remember(tick) { ctx.getSharedPreferences("sync", android.content.Context.MODE_PRIVATE).getLong("screen_last_read", 0L) }
+            Section("WhatsApp replies capture", accent = false) {
+                Text(when {
+                    !readerOk -> "Off: turn on step 3b to save your replies."
+                    lastRead == 0L -> "On. Open any client chat in WhatsApp to start."
+                    else -> "On · last client chat read " + java.text.SimpleDateFormat("d MMM, h:mm a", java.util.Locale.ENGLISH).format(java.util.Date(lastRead))
+                }, fontSize = 13.sp, color = Ink)
             }
             Text("Signed in as ${api.email ?: ""}", fontSize = 13.sp, color = Quiet, modifier = Modifier.padding(top = 12.dp))
             SecondaryButton("Sign out") { onLogout() }

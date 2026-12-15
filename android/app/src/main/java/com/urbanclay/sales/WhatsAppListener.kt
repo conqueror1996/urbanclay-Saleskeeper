@@ -46,6 +46,9 @@ class WhatsAppListener : NotificationListenerService() {
             if (decision !is Privacy.Decision.Save) continue
             val key = "${sender}|${time}|${text.hashCode()}"
             if (!Seen.firstTime(this, key)) continue
+            // shared key with the screen reader, so a message seen both ways is saved once
+            val at = java.time.LocalDateTime.ofInstant(Instant.ofEpochMilli(if (time > 0) time else sbn.postTime), java.time.ZoneId.systemDefault())
+            if (!Seen.firstTime(this, Seen.chatKey(sender, false, text, at))) continue
             val row = JSONObject()
                 .put("salesperson_id", uid)
                 .put("kind", "wa_message")
@@ -76,6 +79,13 @@ class WhatsAppListener : NotificationListenerService() {
 
 /** Remembers recent messages so the same notification is not saved twice. */
 object Seen {
+    /** Same message, whether it came from a notification or from the screen. */
+    fun chatKey(chat: String, outgoing: Boolean, text: String, at: java.time.LocalDateTime): String {
+        val who = chat.filter { it.isDigit() }.takeLast(10).ifEmpty { chat.trim().lowercase() }
+        val minute = at.withSecond(0).withNano(0)
+        return "c|$who|${if (outgoing) "out" else "in"}|$minute|${text.trim().hashCode()}"
+    }
+
     @Synchronized
     fun firstTime(ctx: Context, key: String): Boolean {
         val prefs = ctx.getSharedPreferences("seen", Context.MODE_PRIVATE)
@@ -83,7 +93,7 @@ object Seen {
         for (i in 0 until arr.length()) if (arr.getString(i) == key) return false
         arr.put(key)
         val trimmed = JSONArray()
-        val start = maxOf(0, arr.length() - 500)
+        val start = maxOf(0, arr.length() - 3000)
         for (i in start until arr.length()) trimmed.put(arr.getString(i))
         prefs.edit().putString("keys", trimmed.toString()).apply()
         return true
