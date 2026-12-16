@@ -211,7 +211,8 @@ function priceText(r: Product): string {
 }
 
 function productLine(r: Product): string {
-  const bits = [r.size_mm ? `${r.size_mm.split(" (")[0]} mm` : null, priceText(r).replace(" (website)", "")];
+  const pcs = r.pieces_per_sqft !== null && r.pieces_per_sqft !== undefined && r.pieces_per_sqft !== "" ? `${r.pieces_per_sqft} pcs per sq ft` : null;
+  const bits = [r.size_mm ? `${r.size_mm.split(" (")[0]} mm` : null, pcs, priceText(r).replace(" (website)", "")];
   return `- ${r.series} [${r.category}]: ${bits.filter(Boolean).join(", ")}`;
 }
 
@@ -295,7 +296,7 @@ function normalizeCard(raw: any, st: Static, currentStage = "Enquiry", rates: Re
     .map((q: any) => ({ q: String(q.q).trim(), answered: asBool(q.answered) === true, answer: typeof q.answer === "string" ? q.answer.trim() : "" }));
   card.products_interested = card.products_interested.filter((x: any) => typeof x === "string" && x.trim()).slice(0, 5);
   card.product_plan = card.product_plan.filter((p: any) => p && typeof p === "object" && p.place && p.product)
-    .map((p: any) => ({ place: String(p.place).trim(), product: String(p.product).trim(), finish: p.finish || "", why: p.why || "" })).slice(0, 6);
+    .map((p: any) => ({ place: String(p.place).trim(), product: String(p.product).trim(), finish: p.finish || "", why: p.why || "" })).slice(0, 8);
   card.objections = card.objections.filter((o: any) => o && typeof o === "object" && o.detail);
   card.ask_next_call = card.ask_next_call.filter((a: any) => typeof a === "string" && a.trim()).slice(0, 6);
   card.next_step.due = dateOrNull(card.next_step.due);
@@ -309,6 +310,10 @@ function normalizeCard(raw: any, st: Static, currentStage = "Enquiry", rates: Re
   if (!nba.action) {
     nba.action = card.next_step.action || "";
     nba.when = nba.when || card.next_step.due;
+  }
+  if (!nba.say_this.trim()) {      // the model sometimes leaves it blank: never show an empty script
+    const ans = card.questions.filter((q: any) => q.answer && !q.answered).slice(0, 3).map((q: any) => q.answer);
+    nba.say_this = ans.join(" ");
   }
   card.close_plan = card.close_plan.filter((c: any) => typeof c === "string" && c.trim()).slice(0, 5);
   card.deal_risks = card.deal_risks.filter((r: any) => typeof r === "string" && r.trim()).slice(0, 4);
