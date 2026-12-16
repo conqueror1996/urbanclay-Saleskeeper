@@ -194,7 +194,7 @@ ROWS = [
          price_low=45, price_high=50, price_unit="per piece",
          finishes="Mangalore Roof Tile, Mangalore Roof Tile (Penta), Clay Roofing Tile",
          best_for="Sloping roofs of homes, villas, farmhouses and resort cottages; over a waterproofed sloping RCC slab (Kerala / Goa style); porches, gazebos, car-parking sheds, pergolas and garden canopies; temples and heritage restoration.",
-         avoid_for="Flat or nearly flat roofs (water backs up; needs a slope of about 30 degrees or more). Using tiles as the only waterproofing on an RCC slab (waterproof the slab first). Walls and floors.",
+         avoid_for="Flat or nearly flat roofs (water backs up; needs a slope of at least about 22 degrees). Using tiles as the only waterproofing on an RCC slab (waterproof the slab first). Walls and floors.",
          installation="Laid on a sloping steel or wooden frame (purlins and battens) with overlap; ridge tiles on top. (P)",
          maintenance="Replace a broken tile individually; clean gutters. (P)",
          selling_points="Keeps rooms cooler than metal sheets; classic Indian look; shipped palletised across India.",
@@ -228,6 +228,92 @@ ROWS = [
          faq="Size and pieces per sq ft: confirm with the office.",
          keywords="hexagon, hexagonal, hex, floor, pattern floor, farsh"),
 ]
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Training pass, 16 Dec 2026: quantity maths + installation checked against standards and manufacturer guides.
+#  Q = calculated: pieces per sq ft = 92,903 mm2 / ((length + joint) x (height + joint)), standard joint shown.
+#  S = source: IS 2858 / IS 1464 (Mangalore roof + ceiling tiles), roof calculator 15 Mangalore tiles per m2,
+#      brick-slip / facade-tile adhesive guides (Mapei double-buttering, 10 mm spacer + pointing),
+#      breeze-block guides (soak, rebar every 2nd-3rd course, max ~6 ft without engineering),
+#      terracotta rainscreen guides (aluminium rails + clips), terracotta floor guides (mortar bed, sealing, 10% extra).
+# ---------------------------------------------------------------------------------------------------------
+TILE_HOW_MUCH = ("HOW MUCH: wall area (width x height in ft, minus doors/windows) x {pcs} pieces per sq ft "
+                 "({size} mm with 10 mm joints) + 5% for cuts and breakage. Priced per sq ft, so quote on area.")
+BRICK_TILE_INSTALL_V2 = (
+    "1) Wall must be cement-plastered, cured and true; on exteriors use rough plaster so the adhesive grips (our team's rule). "
+    "2) Fix with polymer-modified tile adhesive (C2 / C2TE for exteriors) spread with a notched trowel; back-butter each tile "
+    "(double-buttering is the recommended facade method). "
+    "3) Keep 10 mm joints with spacers, start from the bottom row with a level line. "
+    "4) After the adhesive sets, fill joints with pointing mortar or ready pointing grout using a pointing gun/bag, at least "
+    "10 mm deep, and tool them when thumb-print hard. Wipe smears off the tile face immediately. "
+    "5) Exterior: breathable silane-siloxane water repellent after curing. "
+    "Adds about 20-25 mm to the wall (tile + adhesive). Any experienced tile mason can do it.")
+TRAINING = {
+    "Precision Press Smooth": dict(pieces_per_sqft=4.6, installation=BRICK_TILE_INSTALL_V2,
+        faq=TILE_HOW_MUCH.format(pcs=4.6, size="230 x 75") + " The website says 5 per sq ft (that assumes about 5 mm joints)."),
+    "Precision Press Textured": dict(installation=BRICK_TILE_INSTALL_V2,
+        faq="HOW MUCH: quote on wall area in sq ft + 5% (priced per sq ft). Size and pieces per sq ft: confirm with the office."),
+    "Handmade Single Tone": dict(pieces_per_sqft=4.9, installation=BRICK_TILE_INSTALL_V2 + " Handmade sizes vary slightly: mix tiles from several boxes for an even look.",
+        faq=TILE_HOW_MUCH.format(pcs=4.9, size="230 x 70")),
+    "Handmade Wild Colors": dict(pieces_per_sqft=4.9, installation=BRICK_TILE_INSTALL_V2 + " Mix tiles from several boxes so colours spread evenly.",
+        faq=TILE_HOW_MUCH.format(pcs=4.9, size="230 x 70")),
+    "Wirecut KilnEdge": dict(installation=BRICK_TILE_INSTALL_V2,
+        faq="HOW MUCH: quote on wall area in sq ft + 5% (priced per sq ft). Size and pieces per sq ft: confirm with the office."),
+    "Handmade Linear": dict(pieces_per_sqft=4.7, installation=BRICK_TILE_INSTALL_V2,
+        faq=TILE_HOW_MUCH.format(pcs=4.7, size="300 x 55") + " Price: on request; confirm with the office."),
+    "Flexible Brick Tile": dict(
+        installation="1) Surface clean, smooth, dust-free and sound (plaster, putty, board or old tiles that are firmly fixed). "
+            "2) Spread the recommended flexible tile adhesive (C2TE) with a notched trowel. "
+            "3) Press each tile in; it bends around round columns, arches and curved walls, and cuts with a knife or scissors. "
+            "4) Keep even joints; finish joints as per the product (pointing or left with the adhesive). No anchors, almost no load on the wall.",
+        faq="HOW MUCH: quote on surface area in sq ft + 5%. Round column: area = 3.14 x diameter x height (in ft). Priced per sq ft."),
+    "Elevation Bricks": dict(pieces_per_sqft=4.6,
+        installation="Built like normal brickwork in cement-sand mortar: about 1:6 for 9-inch outer walls, 1:4 for 4.5-inch partitions; "
+            "10 mm joints, struck or raked neatly as you go. Keep the brick face clean while building (mortar stains are hard to "
+            "remove later). Exterior: breathable silane-siloxane sealer after curing. No plaster or paint needed.",
+        faq="HOW MUCH (exposed brick, 230 x 75 face, 10 mm joints): about 4.6 bricks per sq ft of wall face for a 4.5-inch (half-brick) wall, "
+            "about 9.2 per sq ft for a 9-inch wall; add 5% for breakage. Price is per brick, so cost per sq ft = price x bricks per sq ft."),
+    "Capsule Brick": dict(pieces_per_sqft=6.5,
+        faq="HOW MUCH: about 6.5 pieces per sq ft (195 x 60 mm face with 10 mm joints) + 5%. The exact count depends on the pattern: confirm the pattern first. Price is per piece."),
+    "Clay Breeze Blocks": dict(pieces_per_sqft=2.0,
+        installation="Non-load-bearing screen. 1) Build on a level concrete footing, beam or slab, ideally between RCC columns or a steel frame. "
+            "2) Soak clay blocks in water before laying so they do not suck water out of the mortar. "
+            "3) Lay in cement mortar with 8-10 mm joints, from the corners/columns towards the middle. "
+            "4) Put reinforcement (rod or wire mesh) in the joints every 2nd-3rd course and tie it into the columns. "
+            "5) Walls higher than about 6 ft (1.8 m) or free-standing need a frame / engineer. Cap the top course.",
+        faq="HOW MUCH: about 2 blocks per sq ft (205 x 205 mm with 10 mm joints) + 5% for breakage. Wall area = width x height in ft. "
+            "Price is per block, so cost per sq ft = block price x 2. The website says 2.5 per sq ft, which is too many for this size."),
+    "Concrete Breeze Block": dict(pieces_per_sqft=2.1,
+        installation="Same as Clay Breeze Blocks: footing/beam, cement mortar 8-10 mm joints, reinforcement every 2nd-3rd course tied to columns, "
+            "frame or engineer above about 6 ft. Concrete blocks are not soaked as much as clay; dampen them in hot weather.",
+        faq="HOW MUCH: about 2.1 blocks per sq ft (200 x 200 mm with 10 mm joints) + 5%. Rs 50 per block, so about Rs 105 per sq ft."),
+    "Facade Panel": dict(
+        installation="Dry rainscreen system, no adhesive: aluminium wall brackets anchored to the structure, vertical aluminium T-profiles/rails, "
+            "panels hung on aluminium clips with a ventilated air cavity behind (insulation can go in the cavity). The sub-frame is engineered "
+            "for wind load and installed by a facade contractor. Ask for elevation drawings and building height before quoting.",
+        faq="HOW MUCH: quote on facade area in sq ft (about 0.5 panels per sq ft for 300 x 600 mm) + 5%. Sub-frame and installation are priced separately."),
+    "Designer Clay Ceiling": dict(pieces_per_sqft=1.5,
+        faq="HOW MUCH: sloping roof area (or ceiling area) x 1.5 tiles per sq ft + 5%. Rs 48 per tile (12 x 8 inch, 300 x 200 mm) plus GST, "
+            "so about Rs 72 per sq ft. Roof ceiling: use the sloping area, not the floor area (floor area x 1.15 at 30 deg, x 1.41 at 45 deg)."),
+    "Mangalore Pressed": dict(pieces_per_sqft=1.4,
+        installation="On a sloping frame of steel or wooden purlins and reepers (battens), tiles interlocking with overlap; directly on reepers, "
+            "on flat tiles, or on ceiling tiles laid over the reepers (IS 2858). Interlocking Mangalore tiles need a slope of at least about 22 deg; "
+            "steeper (30-45 deg) is common and sheds heavy rain better. Ridge tiles along the top; tie down tiles in high-wind or coastal edges.",
+        faq="HOW MUCH: about 15 tiles per sq m = 1.4 per sq ft of SLOPING roof area + 5-10% breakage. Sloping area = floor (plan) area x 1.15 at 30 deg, "
+            "x 1.41 at 45 deg. Ridge tiles: about 3 per running metre of ridge. Price is per tile."),
+    "Pressed Floor Tile": dict(pieces_per_sqft=1.0,
+        installation="1) Level, cured base. 2) Lay on a cement-sand mortar bed (20-40 mm, good for uneven floors) or with tile adhesive on a flat screed. "
+            "3) Joints 5-8 mm (handmade sizes vary). 4) Clay is porous: seal the tiles (2-3 coats of penetrating sealer) before grouting so grout "
+            "does not stain, and again after. Outdoors: sealed tiles only.",
+        faq="HOW MUCH: floor area in sq ft x 1 tile per sq ft (300 x 300 mm) + 10% for cuts at walls and corners. Price per tile is about the price per sq ft."),
+    "Hexagonal Clay Floor Tile": dict(
+        installation="Same as Pressed Floor Tile: level base, mortar bed or adhesive, 5-8 mm joints, seal before and after grouting. "
+            "Hexagons need cut half-pieces along walls: plan the layout from the room centre.",
+        faq="HOW MUCH: floor area + 10-12% (hexagon edges waste more). Size and pieces per sq ft: confirm with the office."),
+}
+for _r in ROWS:
+    _r.update(TRAINING.get(_r["series"], {}))
 
 COMPANY_FACTS = """Company facts (from claytile.in; use exactly):
 - Free samples for architects and designers, usually delivered in about 48 hours.

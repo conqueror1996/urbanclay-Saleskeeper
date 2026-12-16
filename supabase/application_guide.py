@@ -86,7 +86,7 @@ ROWS = [
      "roof, sloping roof, slope roof, kaul, khapre, khaprel, kavelu, naliya, chhappar, tiled roof, mangalore, roof tiles, farmhouse roof, villa roof, bungalow roof, house roof, ghar ki chhat tiles",
      "Mangalore Pressed, Designer Clay Ceiling",
      "Precision Press Smooth, Flexible Brick Tile, Pressed Floor Tile",
-     "Mangalore tiles go on a sloping frame of steel or wooden purlins and reepers (battens), overlapping, with ridge tiles on top, either directly on the reepers or on ceiling tiles laid over the reepers (IS 2858). They are usually laid at a steep pitch (commonly around 45 degrees) so rain runs off. Count tiles on the sloping roof area, not the floor area: about 1.5 tiles per sq ft. Offer Designer Clay Ceiling below for the inside look."),
+     "Mangalore tiles go on a sloping frame of steel or wooden purlins and reepers (battens), overlapping, with ridge tiles on top, either directly on the reepers or on ceiling tiles laid over the reepers (IS 2858). Interlocking Mangalore tiles need a slope of at least about 22 degrees; 30-45 degrees is common and sheds heavy rain better. Count tiles on the SLOPING roof area, not the floor area (floor area x 1.15 at 30 deg, x 1.41 at 45 deg): about 1.4 tiles per sq ft + 5-10% breakage, ridge tiles about 3 per running metre. Offer Designer Clay Ceiling below for the inside look."),
     ("Tiles over a sloping RCC slab",
      "rcc sloping roof, sloping slab, slope slab, sloped slab, concrete sloping roof, tiles on slab, slab pe tiles, slab par khapre, roof pe tiles lagana, rcc roof tiles, kerala style roof",
      "Mangalore Pressed, Designer Clay Ceiling",

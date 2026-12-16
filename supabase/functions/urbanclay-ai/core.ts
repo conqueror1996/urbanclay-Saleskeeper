@@ -83,8 +83,10 @@ export function computeQuote(card: any, st: Static, rates: Record<string, number
   const s = findSeries(st, m.category, m.series);
   if (!area || !s) return { area_sqft: area ?? null, series: s?.name ?? null, total: null, note: "Need area and product to quote" };
   const pcs = s.pieces_per_sqft ? Number(s.pieces_per_sqft) : null;
-  const pieces = pcs ? Math.ceil(area * pcs * 1.05) : null;          // +5% for cutting and breakage
-  const pieceNote = pieces ? `; about ${pieces.toLocaleString("en-IN")} pieces incl. 5% extra` : "";
+  // Extra for cuts and breakage: 10% for roof and floor tiles (more cutting at edges), 5% for walls
+  const extraPct = /roof|floor/i.test(`${s.category} ${s.name}`) ? 10 : 5;
+  const pieces = pcs ? Math.ceil(area * pcs * (1 + extraPct / 100)) : null;
+  const pieceNote = pieces ? `; about ${pieces.toLocaleString("en-IN")} pieces incl. ${extraPct}% extra` : "";
   const rate = rates[s.name.toLowerCase()] || (s.rate_per_sqft ? Number(s.rate_per_sqft) : null);
   if (rate) {
     const wastage = rates["wastage %"] || 0, transport = rates["transport per sq ft"] || 0;
@@ -100,6 +102,8 @@ export function computeQuote(card: any, st: Static, rates: Record<string, number
     return { area_sqft: area, order_area_sqft: Math.round(orderArea), series: s.name, rate, material: Math.round(material),
       total: Math.round(total), gst_included: !!gst, pieces, note: "Rate card: " + parts.join(", ") + pieceNote };
   }
+  // Exposed bricks: the count is for a 4.5-inch wall; a 9-inch wall needs twice as many
+  const brickNote = /elevation brick|exposed brick/i.test(`${s.name} ${s.category}`) ? " (4.5-inch wall; double the bricks for a 9-inch wall)" : "";
   if (s.website_range) {
     let [lo, hi] = s.website_range;
     let unitNote = "";
@@ -108,12 +112,12 @@ export function computeQuote(card: any, st: Static, rates: Record<string, number
         return { area_sqft: area, series: s.name, total: null, rate_range: [lo, hi], price_unit: "per piece",
           note: `Website price Rs ${lo}-${hi} per piece; pieces per sq ft not known yet, confirm with the office` };
       }
-      unitNote = ` (Rs ${lo}-${hi} per piece x ${pcs} pieces per sq ft)`;
+      unitNote = ` (Rs ${lo === hi ? lo : lo + "-" + hi} per piece x ${pcs} pieces per sq ft)`;
       lo = Math.round(lo * pcs); hi = Math.round(hi * pcs);
     }
     return { area_sqft: area, series: s.name, rate_range: [lo, hi], pieces,
       total_range: [Math.round(area * lo), Math.round(area * hi)],
-      note: `Indicative, website price Rs ${lo}-${hi} per sq ft${unitNote}${pieceNote}. Add your rate in the rate card` };
+      note: `Indicative price Rs ${lo === hi ? lo : lo + "-" + hi} per sq ft${unitNote}${pieceNote}${brickNote}. Add your rate in the rate card` };
   }
   return { area_sqft: area, series: s.name, total: null, pieces, note: "Rate pending in the rate card" + pieceNote };
 }
@@ -220,12 +224,23 @@ export function productDetail(r: Product): string {
   ].filter(Boolean).join("\n");
 }
 
+/** How to work out quantities. Always in the prompt so every quote and reply uses the same maths. */
+export const QUANTITY_RULES = [
+  "HOW TO WORK OUT QUANTITY (use the product's 'HOW MUCH' line when given):",
+  "- Wall/screen area = width x height in ft, minus doors and windows. 1 sq m = 10.76 sq ft. Round columns: 3.14 x diameter x height.",
+  "- Pieces = area x pieces per sq ft, then add 5% for cuts and breakage (10% for floor tiles and roof tiles).",
+  "- Roof and roof ceilings: use the SLOPING area, not the floor area: floor area x 1.15 at 30 deg, x 1.41 at 45 deg. Ridge tiles about 3 per running metre.",
+  "- Exposed brick walls: about 4.6 bricks per sq ft of wall face for a 4.5-inch wall, 9.2 for a 9-inch wall.",
+  "- Per-sq-ft products: quote area x rate. Per-piece products: pieces x price (cost per sq ft = price x pieces per sq ft).",
+  "- If the client has not given the area, ask for width and height (or a drawing/photo with sizes). Never assume an area.",
+].join("\n");
+
 /** Catalogue text for the AI: every product in one line, full detail for the ones this conversation is about. */
 export function knowledgeText(st: Static, rows: Product[], text: string, profile: any, companyFacts = "",
-  guides: Guide[] = []): string {
+  guides: Guide[] = [], maxDetails = 3): string {
   if (!rows?.length) return st.catalog_text;
   const active = rows.filter((r) => r.active !== false);
-  const picked = pickProducts(active, text, profile, 3, guides);
+  const picked = maxDetails > 0 ? pickProducts(active, text, profile, maxDetails, guides) : [];
   const places = matchGuides(guides, text, profile);
   const rules = st.catalog_text.includes("Selection rules:") ? st.catalog_text.slice(st.catalog_text.indexOf("Selection rules:")) : "";
   return [
@@ -237,6 +252,7 @@ export function knowledgeText(st: Static, rows: Product[], text: string, profile
       picked.map(productDetail).join("\n\n") : "",
     places.length ? "\nWHERE TO USE WHAT for the places in this conversation (follow this when matching products to places):\n" +
       places.map((g) => guideLine(g) + (g.note ? " " + g.note : "")).join("\n") : "",
+    "\n" + QUANTITY_RULES,
     "\nCOLOUR / FINISH NAME -> PRODUCT (a client naming a colour means that product):\n" + colourIndex(active),
     companyFacts ? "\n" + companyFacts : "",
     "\n" + rules,

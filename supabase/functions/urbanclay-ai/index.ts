@@ -164,6 +164,11 @@ async function analyse(it: any, client: any, text: string, kind: string) {
   const BUDGET = Number(env("PROMPT_TOKEN_BUDGET", "6000"));
   let catalog = knowledgeText(st, kb.rows, text, req?.profile, kb.facts, kb.guides);
   let [system, user] = buildCardPrompt(stRun, text, kind, client, req, history, promises, todayIst(), weekdayIst(), catalog);
+  for (const n of [2, 1]) {                           // 0) fewer detailed product sheets before dropping them all
+    if (approxTokens(system + user) <= BUDGET) break;
+    catalog = knowledgeText(st, kb.rows, text, req?.profile, kb.facts, kb.guides, n);
+    [system, user] = buildCardPrompt(stRun, text, kind, client, req, history, promises, todayIst(), weekdayIst(), catalog);
+  }
   if (approxTokens(system + user) > BUDGET) {        // 1) drop the detailed product sheets, keep the guide and colours
     catalog = knowledgeText(st, kb.rows.map((r) => ({ ...r, keywords: "" })), "", {}, kb.facts, kb.guides);
     [system, user] = buildCardPrompt(stRun, text, kind, client, req, history, promises, todayIst(), weekdayIst(), catalog);
@@ -338,7 +343,7 @@ async function replyAlerts() {
       const promises = await q<any[]>(db.from("promises").select("*").eq("client_id", clientId).eq("done", false));
       let out: any = {};
       const kb = await knowledge();
-      const catalog = knowledgeText(st, kb.rows, texts.join("\n"), req?.profile, kb.facts, kb.guides);
+      const catalog = knowledgeText(st, kb.rows, texts.join("\n"), req?.profile, kb.facts, kb.guides, 2);  // replies: 2 sheets keep the prompt small
       try { out = await chatJson(...buildReplyPrompt(st, client, req?.profile || {}, texts, promises, catalog), REPLY_MODELS); }
       catch (e) { console.warn("Suggested reply failed", e); }
       if (out.needs_reply !== false && out.question_summary) {
