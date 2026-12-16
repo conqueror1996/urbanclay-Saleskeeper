@@ -244,8 +244,12 @@ function knowledgeText(st: Static, rows: Product[], text: string, profile: any, 
   guides: Guide[] = [], maxDetails = 3): string {
   if (!rows?.length) return st.catalog_text;
   const active = rows.filter((r) => r.active !== false);
-  const picked = maxDetails > 0 ? pickProducts(active, text, profile, maxDetails, guides) : [];
-  const places = matchGuides(guides, text, profile);
+  // The newest conversation decides first; the older client file only fills the remaining slots
+  const fromText = maxDetails > 0 ? pickProducts(active, text, {}, maxDetails, guides) : [];
+  const picked = maxDetails > 0 ? [...fromText, ...pickProducts(active, text, profile, maxDetails, guides)
+    .filter((r) => !fromText.includes(r))].slice(0, maxDetails) : [];
+  const newPlaces = matchGuides(guides, text, {});
+  const places = [...newPlaces, ...matchGuides(guides, text, profile).filter((g) => !newPlaces.includes(g))].slice(0, 4);
   const rules = st.catalog_text.includes("Selection rules:") ? st.catalog_text.slice(st.catalog_text.indexOf("Selection rules:")) : "";
   return [
     "Company: UrbanClay (claytile.in). Clay Series product catalogue (every product, one line each):",
@@ -495,6 +499,12 @@ function buildCardPrompt(st: Static, transcript: string, kind: string, client: a
     "- Use the full product details: match the product to the surface, weight limits, exposure and look; " +
     "if the client asked a technical question (size, thickness, pieces, installation, where it can be used), put the " +
     "correct answer from the product facts in next_best_action.say_this.\n" +
+    "- The Transcript is the NEWEST conversation and comes first: every place, product and question in it must appear in " +
+    "product_plan, questions and say_this. Keep older requirements from the client file only where the new conversation " +
+    "does not change them.\n" +
+    "- Quantities: use the product's HOW MUCH line and the quantity rules exactly (pieces per sq ft and the extra % given " +
+    "there), and show the working in the answer, e.g. '10 x 12 ft = 120 sq ft x 2 blocks = 240 + 5% = 252 blocks'. " +
+    "site.area_sqft is the area to be covered: for a roof or roof ceiling use the SLOPING area, not the floor area.\n" +
     "- Convert relative dates (kal, parso, next Friday) into real dates using today's date.\n" +
     "- Score seriousness 0-100: budget known, timeline under 3 months, decision-maker on call, site ready, " +
     "asked for samples or quote all raise it; only asking price, no project details, or going silent lower it.\n" +
@@ -518,7 +528,7 @@ function buildCardPrompt(st: Static, transcript: string, kind: string, client: a
       .map((a: any) => a.q).join(" | ") || "none"}\n` +
     `Earlier notes:\n${past}\n` +
     `Open promises:\n${open}\n\n` +
-    `Transcript:\n${transcript}`;
+    `Transcript (NEWEST conversation, most important):\n${transcript}`;
   return [system, user];
 }
 
